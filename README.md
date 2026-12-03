@@ -1,8 +1,8 @@
-# ThaiDQ Agent 🤖
+# ThaiDQ Agent 
 
 A robust, multi-agent AI system built with FastAPI, LangChain, and LangGraph. The project is designed to facilitate automated interviews and evaluations using a collection of specialized AI agents.
 
-## 🌟 Key Features
+##  Key Features
 
 - **Multi-Agent Architecture**: Built on top of LangGraph for complex agent workflows.
   - `Interview Agent`: Handles interactive, intelligent interviewing.
@@ -12,7 +12,7 @@ A robust, multi-agent AI system built with FastAPI, LangChain, and LangGraph. Th
 - **Observability**: Integrated with [Langfuse](https://langfuse.com/) for LLM tracing and analytics.
 - **Robust Infrastructure**: Includes Redis, RabbitMQ, MongoDB, and Qdrant (Vector Database) for data storage, message queuing, and state management.
 
-## 🛠️ Technology Stack
+##  Technology Stack
 
 - **Core**: Python 3.12+, FastAPI, Uvicorn
 - **AI/LLM**: LangChain, LangGraph, OpenAI, Sentence-Transformers
@@ -21,7 +21,7 @@ A robust, multi-agent AI system built with FastAPI, LangChain, and LangGraph. Th
 - **Testing**: Pytest, Pytest-asyncio
 - **Dependency Management**: `uv` / `pyproject.toml`
 
-## 🚀 Getting Started
+## Getting Started
 
 ### 1. Prerequisites
 
@@ -62,7 +62,7 @@ python main.py
 
 The API will be available at `http://localhost:8000`. You can access the interactive API documentation (Swagger UI) at `http://localhost:8000/docs`.
 
-## 📁 Project Structure
+##  Project Structure
 
 ```text
 .
@@ -79,7 +79,7 @@ The API will be available at `http://localhost:8000`. You can access the interac
 └── tests/                  # Pytest test suites
 ```
 
-## 🧪 Testing
+##  Testing
 
 Run the test suite using pytest:
 
