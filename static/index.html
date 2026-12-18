@@ -1,162 +1,194 @@
 <!DOCTYPE html>
 <html lang="vi">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI Recruitment Dashboard</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/dashboard.css?v=2">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Career Coach — Bảng điều khiển</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css?v=3">
+  <script>document.documentElement.dataset.theme = localStorage.getItem("cc-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");</script>
 </head>
 <body>
-    <div class="app-container">
-        <!-- Sidebar -->
-        <aside class="sidebar">
-            <div class="brand">
-                <i class="fa-solid fa-brain"></i>
-                <span>DeepAI Recruiter</span>
-            </div>
-            <nav class="nav-menu">
-                <a href="#" class="nav-item active" data-target="dashboard">
-                    <i class="fa-solid fa-chart-pie"></i> Dashboard
-                </a>
-                <a href="#" class="nav-item" data-target="upload">
-                    <i class="fa-solid fa-cloud-arrow-up"></i> Upload Documents
-                </a>
-                <a href="#" class="nav-item" data-target="database">
-                    <i class="fa-solid fa-database"></i> Document Database
-                </a>
-            </nav>
-        </aside>
-
-        <!-- Main Content -->
-        <main class="main-content">
-            <header class="top-header">
-                <h2>Welcome to AI Recruitment</h2>
-                <div class="user-profile">
-                    <img src="https://ui-avatars.com/api/?name=Admin&background=random" alt="Admin">
-                </div>
-            </header>
-
-            <div class="content-wrapper">
-                
-                <!-- Dashboard Section -->
-                <section id="dashboard" class="page-section active">
-                    <div class="dashboard-cards">
-                        <div class="card stat-card">
-                            <div class="stat-icon"><i class="fa-solid fa-file-pdf"></i></div>
-                            <div class="stat-info">
-                                <h3>Total CVs</h3>
-                                <p id="total-cvs">0</p>
-                            </div>
-                        </div>
-                        <div class="card stat-card">
-                            <div class="stat-icon"><i class="fa-solid fa-briefcase"></i></div>
-                            <div class="stat-info">
-                                <h3>Total JDs</h3>
-                                <p id="total-jds">0</p>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-
-                <!-- Upload Section -->
-                <section id="upload" class="page-section hidden">
-                    <div class="upload-container">
-                        <div class="upload-box" id="cv-upload-box">
-                            <i class="fa-solid fa-file-arrow-up"></i>
-                            <h3>Upload CV</h3>
-                            <p>Drag & drop PDF, DOCX here</p>
-                            <input type="file" id="cv-file" accept=".pdf,.docx,.txt" hidden>
-                            <button class="btn btn-primary" onclick="document.getElementById('cv-file').click()">Select File</button>
-                            <div class="upload-status" id="cv-status"></div>
-                        </div>
-                        
-                        <div class="upload-box" id="jd-upload-box">
-                            <i class="fa-solid fa-file-signature"></i>
-                            <h3>Upload JD</h3>
-                            <p>Drag & drop PDF, DOCX here</p>
-                            <input type="file" id="jd-file" accept=".pdf,.docx,.txt" hidden>
-                            <button class="btn btn-primary" onclick="document.getElementById('jd-file').click()">Select File</button>
-                            <div class="upload-status" id="jd-status"></div>
-                        </div>
-                    </div>
-                </section>
-
-                <!-- Database Section -->
-                <section id="database" class="page-section hidden">
-                    <div class="database-container">
-                        <div class="list-panel">
-                            <h3><i class="fa-solid fa-file-pdf"></i> Select CV</h3>
-                            <div class="list-container" id="cv-list">
-                                <!-- Rendered by JS -->
-                            </div>
-                        </div>
-                        
-                        <div class="list-panel">
-                            <h3><i class="fa-solid fa-briefcase"></i> Select JD</h3>
-                            <div class="list-container" id="jd-list">
-                                <!-- Rendered by JS -->
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Action Panel -->
-                    <div class="action-panel hidden" id="action-panel">
-                        <div class="selected-info">
-                            <p><strong>CV:</strong> <span id="selected-cv-name">-</span></p>
-                            <p><strong>JD:</strong> <span id="selected-jd-name">-</span></p>
-                        </div>
-                        <div class="action-buttons">
-                            <button class="btn btn-secondary" id="btn-evaluate">
-                                <i class="fa-solid fa-magnifying-glass-chart"></i> Evaluate Candidate
-                            </button>
-                            <button class="btn btn-primary" id="btn-interview">
-                                <i class="fa-solid fa-comments"></i> Start Interview
-                            </button>
-                        </div>
-                    </div>
-                </section>
-
-            </div>
-        </main>
+<div class="app">
+  <!-- ── Sidebar ── -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark" data-icon="logo"></div>
+      <div>
+        <div class="brand-name">Career Coach</div>
+        <div class="brand-tag">AI tuyển dụng &amp; phỏng vấn</div>
+      </div>
     </div>
 
-    <!-- Evaluation Modal -->
-    <div class="modal" id="eval-modal">
-        <div class="modal-content" style="max-width: 800px;">
-            <span class="close-btn" id="close-eval-modal">&times;</span>
-            <h2 class="modal-title" style="margin-bottom: 20px;">Evaluation Report</h2>
-            <div id="eval-loading" class="loading-spinner hidden">
-                <div class="spinner"></div>
-                <p>AI is analyzing the candidate... Please wait.</p>
-            </div>
-            <div id="eval-result" class="eval-result-content hidden">
-                <!-- Rendered by JS -->
-            </div>
+    <div class="nav-label">Không gian làm việc</div>
+    <nav class="nav">
+      <button class="nav-item active" data-view="overview"><span data-icon="dashboard"></span>Tổng quan</button>
+      <button class="nav-item" data-view="documents"><span data-icon="file"></span>Tài liệu <span class="count" id="nav-doc-count">–</span></button>
+      <button class="nav-item" data-view="evaluate"><span data-icon="target"></span>Đánh giá &amp; Phỏng vấn</button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="health" id="health"><div class="health-title">Trạng thái hệ thống</div><div class="skeleton" style="height:56px"></div></div>
+    </div>
+  </aside>
+
+  <!-- ── Main ── -->
+  <main class="main">
+    <header class="topbar">
+      <button class="btn btn-ghost btn-icon menu-toggle" id="menu-toggle" aria-label="Mở menu" data-icon="menu"></button>
+      <div class="topbar-title" id="topbar-title">Tổng quan</div>
+      <div class="topbar-actions">
+        <a class="btn btn-ghost btn-sm" href="/docs" target="_blank" rel="noopener"><span data-icon="link"></span>API Docs</a>
+        <button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Đổi giao diện"></button>
+      </div>
+    </header>
+
+    <!-- ════════ Overview ════════ -->
+    <section class="view active page" id="view-overview">
+      <div class="hero">
+        <h1>Chào mừng trở lại 👋</h1>
+        <p>Tải CV và mô tả công việc lên, để AI đánh giá mức độ phù hợp và tổ chức một buổi phỏng vấn thử với phản hồi chi tiết.</p>
+        <div class="hero-actions">
+          <button class="btn btn-light" data-goto="documents"><span data-icon="upload"></span>Tải tài liệu lên</button>
+          <button class="btn btn-outline-light" data-goto="evaluate"><span data-icon="play"></span>Bắt đầu đánh giá</button>
         </div>
-    </div>
+      </div>
 
-    <!-- Document Edit Modal -->
-    <div class="modal" id="doc-edit-modal">
-        <div class="modal-content doc-edit-content">
-            <div class="modal-header">
-                <h2 class="modal-title" id="doc-edit-title">Edit Document</h2>
-                <div class="header-actions">
-                    <button class="btn btn-primary" id="btn-save-doc"><i class="fa-solid fa-floppy-disk"></i> Save Changes</button>
-                    <span class="close-btn" id="close-doc-edit-modal">&times;</span>
-                </div>
-            </div>
-            <div id="doc-edit-loading" class="loading-spinner hidden">
-                <div class="spinner"></div>
-                <p>Loading document data...</p>
-            </div>
-            <div id="doc-edit-form-container" class="doc-edit-form-container hidden">
-                <!-- Dynamic form rendered by JS -->
-            </div>
+      <div class="grid grid-3" style="margin-bottom:20px">
+        <div class="card stat">
+          <div class="stat-icon" style="background:var(--primary-soft);color:var(--primary-text)" data-icon="user"></div>
+          <div><div class="stat-label">Hồ sơ ứng viên (CV)</div><div class="stat-value" id="stat-cv">–</div><div class="stat-hint">Đã được AI phân tích</div></div>
         </div>
-    </div>
+        <div class="card stat">
+          <div class="stat-icon" style="background:var(--success-soft);color:var(--success)" data-icon="briefcase"></div>
+          <div><div class="stat-label">Mô tả công việc (JD)</div><div class="stat-value" id="stat-jd">–</div><div class="stat-hint">Sẵn sàng để đối chiếu</div></div>
+        </div>
+        <div class="card stat">
+          <div class="stat-icon" style="background:var(--violet-soft);color:var(--violet)" data-icon="sparkles"></div>
+          <div><div class="stat-label">Cặp có thể đánh giá</div><div class="stat-value" id="stat-pairs">–</div><div class="stat-hint">Mỗi CV × mỗi JD</div></div>
+        </div>
+      </div>
 
-    <script src="/static/js/dashboard.js?v=2"></script>
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header"><div><h3>Bắt đầu trong 3 bước</h3><p>Quy trình từ tài liệu thô đến báo cáo</p></div></div>
+          <div class="card-body steps">
+            <div class="step"><div class="step-num">1</div><div><h4>Tải CV &amp; JD lên</h4><p>Hỗ trợ PDF, DOCX, TXT. AI tự động trích xuất kỹ năng, kinh nghiệm, học vấn.</p></div></div>
+            <div class="step"><div class="step-num">2</div><div><h4>Đánh giá mức độ phù hợp</h4><p>Chấm điểm kỹ năng, kinh nghiệm, học vấn và đưa ra gợi ý cải thiện cụ thể.</p></div></div>
+            <div class="step"><div class="step-num">3</div><div><h4>Phỏng vấn thử với AI</h4><p>Câu hỏi bám sát khoảng trống giữa CV và JD, kèm báo cáo đánh giá cuối buổi.</p></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div><h3>Tài liệu gần đây</h3><p>Mới được xử lý</p></div>
+            <button class="btn btn-ghost btn-sm" data-goto="documents">Xem tất cả<span data-icon="arrowRight" data-cls="icon-sm"></span></button>
+          </div>
+          <div class="list" id="recent-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ════════ Documents ════════ -->
+    <section class="view page" id="view-documents">
+      <div class="page-header">
+        <div><h1>Tài liệu</h1><p>Tải lên và quản lý CV, mô tả công việc đã được AI phân tích.</p></div>
+        <button class="btn btn-secondary" id="btn-refresh"><span data-icon="refresh"></span>Làm mới</button>
+      </div>
+
+      <div class="grid grid-2" style="margin-bottom:16px">
+        <label class="dropzone" data-type="cv">
+          <input type="file" accept=".pdf,.docx,.txt" multiple hidden>
+          <div class="dropzone-icon" data-icon="user"></div>
+          <h4>Tải lên CV ứng viên</h4>
+          <p>Kéo thả file vào đây hoặc <a>chọn từ máy</a> · PDF, DOCX, TXT · tối đa 10MB</p>
+        </label>
+        <label class="dropzone" data-type="jd">
+          <input type="file" accept=".pdf,.docx,.txt" multiple hidden>
+          <div class="dropzone-icon" style="color:var(--success)" data-icon="briefcase"></div>
+          <h4>Tải lên mô tả công việc</h4>
+          <p>Kéo thả file vào đây hoặc <a>chọn từ máy</a> · PDF, DOCX, TXT · tối đa 10MB</p>
+        </label>
+      </div>
+
+      <div class="card hidden" id="task-card" style="margin-bottom:16px">
+        <div class="card-header"><div><h3>Đang xử lý</h3><p>AI đang trích xuất thông tin từ tài liệu của bạn</p></div></div>
+        <div id="task-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="tabs" role="tablist">
+            <button class="tab active" data-lib="cv">CV ứng viên <span class="muted" id="tab-cv-count"></span></button>
+            <button class="tab" data-lib="jd">Mô tả công việc <span class="muted" id="tab-jd-count"></span></button>
+          </div>
+          <div class="input-icon" style="width:260px"><span data-icon="search"></span><input class="input" id="lib-search" placeholder="Tìm theo tên..."></div>
+        </div>
+        <div class="list list-scroll" id="library"></div>
+      </div>
+    </section>
+
+    <!-- ════════ Evaluate ════════ -->
+    <section class="view page" id="view-evaluate">
+      <div class="page-header">
+        <div><h1>Đánh giá &amp; Phỏng vấn</h1><p>Chọn một CV và một JD để đánh giá mức độ phù hợp hoặc bắt đầu phỏng vấn thử.</p></div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div><h3>1. Chọn CV</h3><p>Hồ sơ ứng viên</p></div>
+            <div class="input-icon" style="width:200px"><span data-icon="search"></span><input class="input" data-pick-search="cv" placeholder="Tìm CV..."></div>
+          </div>
+          <div class="list list-scroll" id="pick-cv"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <div><h3>2. Chọn JD</h3><p>Vị trí tuyển dụng</p></div>
+            <div class="input-icon" style="width:200px"><span data-icon="search"></span><input class="input" data-pick-search="jd" placeholder="Tìm JD..."></div>
+          </div>
+          <div class="list list-scroll" id="pick-jd"></div>
+        </div>
+      </div>
+
+      <div class="selection-bar">
+        <div class="selection-pair">
+          <div class="selection-slot empty-slot" id="slot-cv"><span data-icon="user" data-cls="icon-sm"></span><span class="truncate">Chưa chọn CV</span></div>
+          <span class="subtle" data-icon="arrowRight" data-cls="icon-sm"></span>
+          <div class="selection-slot empty-slot" id="slot-jd"><span data-icon="briefcase" data-cls="icon-sm"></span><span class="truncate">Chưa chọn JD</span></div>
+        </div>
+        <div class="row">
+          <button class="btn btn-secondary" id="btn-evaluate" disabled><span data-icon="target"></span>Đánh giá phù hợp</button>
+          <button class="btn btn-primary" id="btn-interview" disabled><span data-icon="chat"></span>Phỏng vấn thử</button>
+        </div>
+      </div>
+
+      <div id="eval-output" style="margin-top:20px"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Document drawer -->
+<div class="overlay" id="drawer-overlay"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-header">
+    <div class="tabs">
+      <button class="tab active" data-drawer-tab="view"><span>Xem</span></button>
+      <button class="tab" data-drawer-tab="edit"><span>Chỉnh sửa</span></button>
+    </div>
+    <div class="spacer"></div>
+    <button class="btn btn-ghost btn-icon" id="drawer-close" aria-label="Đóng" data-icon="x"></button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-footer hidden" id="drawer-footer">
+    <button class="btn btn-secondary" data-drawer-tab="view">Hủy</button>
+    <button class="btn btn-primary" id="drawer-save"><span data-icon="save"></span>Lưu thay đổi</button>
+  </div>
+</aside>
+
+<script src="/static/js/common.js?v=3"></script>
+<script src="/static/js/dashboard.js?v=3"></script>
 </body>
 </html>

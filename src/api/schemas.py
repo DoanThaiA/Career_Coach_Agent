@@ -1,41 +1,28 @@
 from datetime import datetime
-from enum import Enum
-from typing import Any, Optional
+from enum import StrEnum
+from typing import Any
+
 from pydantic import BaseModel, Field
 
+from src.agents.interview_agent.service import InterviewSession
+from src.schemas.cv import CVInformation
+from src.schemas.jd import JDRequirements
 
-class DocumentType(str, Enum):
+MAX_ANSWER_CHARS = 5000
+
+
+class DocumentType(StrEnum):
     CV = "cv"
     JD = "jd"
 
 
-class ProcessDocumentRequest(BaseModel):
-    """Request body khi gọi API bằng JSON (truyền file_path trực tiếp)."""
-    file_path: str = Field(..., description="Đường dẫn tuyệt đối tới file cần xử lý")
-
-
-class EvaluateRequest(BaseModel):
-    """Request body cho endpoint đánh giá."""
-    cv_id: str = Field(..., description="ID của CV trong MongoDB")
-    jd_id: str = Field(..., description="ID của JD trong MongoDB")
-
-
-class InterviewStartByIdRequest(BaseModel):
-    """Request body cho việc bắt đầu phỏng vấn từ ID."""
-    cv_id: str = Field(..., description="ID của CV trong MongoDB")
-    jd_id: str = Field(..., description="ID của JD trong MongoDB")
-
-
-
-class TaskStatus(str, Enum):
+class TaskStatus(StrEnum):
     PENDING = "PENDING"
     STARTED = "STARTED"
     EXTRACTING = "EXTRACTING"
-    CHUNKING = "CHUNKING"
-    UPSERTING = "UPSERTING"
+    PARSING = "PARSING"
     SUCCESS = "SUCCESS"
     FAILURE = "FAILURE"
-    TIMEOUT = "TIMEOUT"
     RETRY = "RETRY"
     REVOKED = "REVOKED"
 
@@ -49,12 +36,53 @@ class TaskResponse(BaseModel):
 class TaskResultResponse(BaseModel):
     task_id: str
     status: str
-    result: Optional[dict] = None
-    error: Optional[str] = None
-    created_at: Optional[datetime] = None
+    result: dict[str, Any] | None = None
+    error: str | None = None
+
+
+class MessageResponse(BaseModel):
+    message: str
+
+
+class DataResponse(BaseModel):
+    data: Any
+
+
+# ── Evaluation ──
+
+
+class EvaluateRequest(BaseModel):
+    cv_id: str = Field(..., description="ID của CV trong MongoDB")
+    jd_id: str = Field(..., description="ID của JD trong MongoDB")
+
+
+# ── Interview ──
+
+
+class InterviewStartRequest(BaseModel):
+    cv_parsed: CVInformation = Field(..., description="Dữ liệu CV đã parse")
+    jd_parsed: JDRequirements = Field(..., description="Dữ liệu JD đã parse")
+
+
+class InterviewStartByIdRequest(BaseModel):
+    cv_id: str = Field(..., description="ID của CV trong MongoDB")
+    jd_id: str = Field(..., description="ID của JD trong MongoDB")
+
+
+class InterviewAnswerRequest(BaseModel):
+    thread_id: str = Field(..., min_length=1, max_length=64, description="ID phiên phỏng vấn")
+    answer: str = Field(..., min_length=1, max_length=MAX_ANSWER_CHARS, description="Câu trả lời của ứng viên")
+
+
+# Kept as an alias for backwards compatibility with existing clients / docs.
+InterviewResponse = InterviewSession
+
+
+# ── Health ──
 
 
 class HealthResponse(BaseModel):
     status: str
     celery_status: str
+    mongo_status: str
     timestamp: datetime

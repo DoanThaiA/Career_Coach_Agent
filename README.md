@@ -1,88 +1,97 @@
-# ThaiDQ Agent 
+# Career Coach Agent
 
-A robust, multi-agent AI system built with FastAPI, LangChain, and LangGraph. The project is designed to facilitate automated interviews and evaluations using a collection of specialized AI agents.
+A multi-agent AI system built with FastAPI, LangGraph and Cohere that:
 
-##  Key Features
+- **Parses** CVs and Job Descriptions (PDF / DOCX / TXT) into structured data (async, via Celery).
+- **Evaluates** how well a CV matches a JD: rule-based skill / experience / education scores plus LLM qualitative feedback.
+- **Runs mock interviews**: an agent plans topics from a CV↔JD gap analysis, asks questions, probes with follow-ups, scores each topic and writes a final report.
 
-- **Multi-Agent Architecture**: Built on top of LangGraph for complex agent workflows.
-  - `Interview Agent`: Handles interactive, intelligent interviewing.
-  - `Evaluation Agent`: Evaluates responses and provides objective assessments.
-- **FastAPI Integration**: High-performance, asynchronous REST API to interface with the agents.
-- **Document Processing**: Ability to read and process PDF (`PyMuPDF`) and Word documents (`python-docx`).
-- **Observability**: Integrated with [Langfuse](https://langfuse.com/) for LLM tracing and analytics.
-- **Robust Infrastructure**: Includes Redis, RabbitMQ, MongoDB, and Qdrant (Vector Database) for data storage, message queuing, and state management.
+## Architecture
 
-##  Technology Stack
-
-- **Core**: Python 3.12+, FastAPI, Uvicorn
-- **AI/LLM**: LangChain, LangGraph, OpenAI, Sentence-Transformers
-- **Databases & Queues**: MongoDB (Motor), Redis, RabbitMQ, Qdrant
-- **Observability**: Langfuse
-- **Testing**: Pytest, Pytest-asyncio
-- **Dependency Management**: `uv` / `pyproject.toml`
-
-## Getting Started
-
-### 1. Prerequisites
-
-Make sure you have Docker, Docker Compose, and Python 3.12+ installed.
-
-### 2. Infrastructure Setup
-
-Start the required backing services (MongoDB, Redis, RabbitMQ, Qdrant, and Langfuse) using Docker Compose:
-
-```bash
-docker-compose up -d
+```text
+Browser / MCP client
+        │
+        ▼
+FastAPI (src/api) ──► Interview service ──► LangGraph interview agent ──► Cohere
+        │           └► Evaluation service ─► LangGraph evaluation agent ─► Cohere
+        │
+        ├──► MongoDB (parsed CVs / JDs)
+        └──► RabbitMQ ──► Celery worker (worker/) ──► extract text ► LLM parse ► MongoDB
+                              └── results in Redis
 ```
 
-### 3. Environment Variables
+```text
+src/
+├── api/                 # FastAPI app, routes, request/response schemas, error handlers, SSE
+├── agents/
+│   ├── evaluation_agent/  # graph, nodes (score_skills/experience/education, feedback), service
+│   └── interview_agent/   # graph, nodes (plan, question, evidence, scoring, follow-up, report), service
+├── core/                # settings, logging, exceptions, LLM factories + structured output, tracing
+├── database/            # MongoDB client + repositories
+├── schemas/             # CVInformation / JDRequirements (pydantic)
+├── services/            # text extraction, CV/JD parsing prompts
+└── mcp_server.py        # MCP tools for the interview agent
+worker/                  # Celery app and document-processing tasks
+static/                  # Test dashboard UI
+tests/                   # pytest suite (LLM calls are stubbed)
+```
 
-Create a `.env` file in the root directory based on the configuration variables needed (e.g., OpenAI API Key, MongoDB URI, Langfuse credentials). 
+## Getting started
 
-### 4. Installation
+### 1. Configuration
 
-Install the dependencies. The project uses standard Python packaging (`pyproject.toml`), but if you are using `uv`:
+```bash
+cp .env.example .env   # then set COHERE_API_KEY (and Langfuse keys if you want tracing)
+```
+
+All settings are documented in [.env.example](.env.example) and [src/core/config.py](src/core/config.py).
+
+### 2. Infrastructure
+
+```bash
+docker compose up -d                 # MongoDB, Redis, RabbitMQ, Langfuse stack
+```
+
+### 3. Run locally
 
 ```bash
 uv sync
+uv run python main.py                                          # API on http://localhost:8000
+uv run celery -A worker.celery_app worker --loglevel=info      # document worker
 ```
 
-Alternatively, with `pip`:
-```bash
-pip install -e .
-```
+On Windows, start the worker with `--pool=solo`.
 
-### 5. Running the Application
+- Dashboard: http://localhost:8000
+- API docs: http://localhost:8000/docs
+- Health: http://localhost:8000/health
 
-Start the FastAPI development server:
-
-```bash
-python main.py
-```
-
-The API will be available at `http://localhost:8000`. You can access the interactive API documentation (Swagger UI) at `http://localhost:8000/docs`.
-
-##  Project Structure
-
-```text
-.
-├── docker-compose.yml      # Infrastructure services definition
-├── main.py                 # FastAPI application entry point
-├── pyproject.toml          # Project dependencies and configuration
-├── README.md               # Project documentation
-├── src/                    # Source code
-│   ├── agents/             # LangGraph agent definitions
-│   │   ├── evaluation_agent/
-│   │   └── interview_agent/
-│   ├── api/                # FastAPI routes, schemas, and app configuration
-│   └── ...                 # Core logic, services, utilities
-└── tests/                  # Pytest test suites
-```
-
-##  Testing
-
-Run the test suite using pytest:
+### 4. Run everything in Docker
 
 ```bash
-pytest
+docker compose --profile app up -d --build
 ```
+
+### MCP server
+
+```bash
+uv run python -m src.mcp_server
+```
+
+## Development
+
+```bash
+uv sync --dev
+uv run pytest
+uv run ruff check . && uv run ruff format --check .
+```
+
+## Production notes
+
+- Set `ENVIRONMENT=production` (hides internal error details, disables auto-reload) and restrict `CORS_ORIGINS`.
+- **Interview sessions are kept in memory** (LangGraph `MemorySaver`): they are lost on restart and
+  are not shared between processes. Run the API with a single worker, or plug a persistent checkpointer
+  (e.g. Redis / MongoDB) into `build_interview_graph(checkpointer=...)` in
+  [src/agents/interview_agent/graph.py](src/agents/interview_agent/graph.py).
+- The API has no authentication; put it behind an auth gateway before exposing it publicly.
+- Uploaded files are stored in `UPLOAD_DIR`, which the API and the worker must share.

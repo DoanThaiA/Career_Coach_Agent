@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Career Coach — Phỏng vấn thử</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/app.css?v=3">
+  <script>document.documentElement.dataset.theme = localStorage.getItem("cc-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");</script>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark" data-icon="logo"></div>
+      <div>
+        <div class="brand-name">Career Coach</div>
+        <div class="brand-tag">AI tuyển dụng &amp; phỏng vấn</div>
+      </div>
+    </div>
+    <div class="nav-label">Không gian làm việc</div>
+    <nav class="nav">
+      <a class="nav-item" href="/static/index.html#overview"><span data-icon="dashboard"></span>Tổng quan</a>
+      <a class="nav-item" href="/static/index.html#documents"><span data-icon="file"></span>Tài liệu</a>
+      <a class="nav-item" href="/static/index.html#evaluate"><span data-icon="target"></span>Đánh giá &amp; Phỏng vấn</a>
+      <a class="nav-item active" href="/static/interview.html"><span data-icon="chat"></span>Phòng phỏng vấn</a>
+    </nav>
+    <div class="sidebar-footer"><div class="health" id="health"><div class="health-title">Trạng thái hệ thống</div><div class="skeleton" style="height:56px"></div></div></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="btn btn-ghost btn-icon menu-toggle" id="menu-toggle" aria-label="Mở menu" data-icon="menu"></button>
+      <div class="topbar-title">Phỏng vấn thử</div>
+      <span class="badge" id="session-badge">Chưa bắt đầu</span>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-sm hidden" id="btn-new"><span data-icon="refresh"></span>Phiên mới</button>
+        <button class="btn btn-ghost btn-icon" data-theme-toggle aria-label="Đổi giao diện"></button>
+      </div>
+    </header>
+
+    <!-- ── Setup ── -->
+    <section class="page hidden" id="setup">
+      <div class="setup">
+        <div class="page-header"><div><h1>Thiết lập buổi phỏng vấn</h1><p>Chọn hồ sơ ứng viên và vị trí tuyển dụng. AI sẽ lập kế hoạch 3–5 chủ đề dựa trên khoảng trống giữa CV và JD.</p></div></div>
+        <div class="card">
+          <div class="card-body stack">
+            <label class="field"><span class="field-label">Hồ sơ ứng viên (CV)</span><select class="select" id="setup-cv"><option value="">Đang tải…</option></select></label>
+            <label class="field"><span class="field-label">Vị trí tuyển dụng (JD)</span><select class="select" id="setup-jd"><option value="">Đang tải…</option></select></label>
+            <div class="callout callout-info"><span data-icon="bulb" data-cls="icon-sm"></span><span>Trả lời như một buổi phỏng vấn thật: nêu ví dụ cụ thể, số liệu và lý do đằng sau quyết định của bạn. Câu trả lời chưa đủ sâu sẽ nhận câu hỏi đào sâu.</span></div>
+            <div class="row"><div class="spacer"></div>
+              <a class="btn btn-secondary" href="/static/index.html#documents"><span data-icon="upload"></span>Tải tài liệu</a>
+              <button class="btn btn-primary" id="setup-start" disabled><span data-icon="play"></span>Bắt đầu phỏng vấn</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Interview room ── -->
+    <section class="page hidden" id="room" style="padding-bottom:28px">
+      <div class="interview">
+        <div class="card chat">
+          <div class="card-header">
+            <div class="row" style="min-width:0">
+              <div class="avatar" style="background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff" data-icon="logo"></div>
+              <div style="min-width:0"><h3>Người phỏng vấn AI</h3><p class="truncate" id="room-subtitle">Đang chuẩn bị…</p></div>
+            </div>
+            <span class="badge badge-primary" id="topic-badge" style="max-width:45%"><span class="truncate">—</span></span>
+          </div>
+          <div class="chat-messages" id="messages" aria-live="polite"></div>
+          <div class="composer" id="composer">
+            <div class="composer-box">
+              <textarea id="answer" rows="1" maxlength="5000" placeholder="Nhập câu trả lời của bạn…" disabled></textarea>
+              <button class="btn btn-primary btn-icon" id="send" aria-label="Gửi câu trả lời" disabled data-icon="send"></button>
+            </div>
+            <div class="composer-hint"><span><kbd>Enter</kbd> để gửi · <kbd>Shift</kbd>+<kbd>Enter</kbd> xuống dòng</span><span id="char-count">0 / 5000</span></div>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <div class="card">
+            <div class="card-header"><div><h3>Tiến độ</h3><p id="progress-text">—</p></div></div>
+            <div style="padding:0 16px 4px"><div class="progress" style="margin:12px 0 4px"><div class="progress-bar" id="progress-bar" style="width:0"></div></div></div>
+            <div class="topic-list" id="topics"></div>
+          </div>
+          <div class="card">
+            <div class="card-body stack" style="gap:12px">
+              <div class="row"><span class="muted" data-icon="clock" data-cls="icon-sm"></span><span class="muted">Thời gian</span><span class="spacer"></span><strong class="mono" id="timer" style="font-size:13px">00:00</strong></div>
+              <div class="row"><span class="muted" data-icon="chat" data-cls="icon-sm"></span><span class="muted">Câu trả lời</span><span class="spacer"></span><strong id="answer-count">0</strong></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h3>Mẹo trả lời</h3></div>
+            <div class="card-body">
+              <ul class="bullet-list">
+                <li><span style="color:var(--primary)" data-icon="check" data-cls="icon-sm"></span><span>Dùng mô hình <strong>STAR</strong>: Tình huống, Nhiệm vụ, Hành động, Kết quả.</span></li>
+                <li><span style="color:var(--primary)" data-icon="check" data-cls="icon-sm"></span><span>Đưa ra con số cụ thể: hiệu năng, quy mô, thời gian.</span></li>
+                <li><span style="color:var(--primary)" data-icon="check" data-cls="icon-sm"></span><span>Giải thích <em>vì sao</em> bạn chọn giải pháp đó và đánh đổi là gì.</span></li>
+              </ul>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ── Report ── -->
+    <section class="page hidden" id="report-view">
+      <div class="page-header">
+        <div><h1>Báo cáo phỏng vấn</h1><p id="report-subtitle"></p></div>
+        <div class="row">
+          <button class="btn btn-secondary" id="btn-transcript"><span data-icon="chat"></span>Xem lại hội thoại</button>
+          <button class="btn btn-secondary" id="btn-print"><span data-icon="file"></span>In / Lưu PDF</button>
+          <a class="btn btn-primary" href="/static/index.html#evaluate"><span data-icon="arrowLeft"></span>Về bảng điều khiển</a>
+        </div>
+      </div>
+      <div class="card">
+        <div class="report-head" id="report-head"></div>
+        <div class="card-body markdown" id="report-body" style="padding:24px 28px"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script src="/static/js/common.js?v=3"></script>
+<script src="/static/js/interview.js?v=3"></script>
+</body>
+</html>

@@ -1,37 +1,60 @@
-import os
 import uuid
-import shutil
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status
+from pathlib import Path
+from typing import Any
 
-from src.api.schemas import (
-    ProcessDocumentRequest,
-    TaskResponse,
-    TaskResultResponse,
-    TaskStatus,
-    DocumentType
-)
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ValidationError
+
+from src.api.schemas import DataResponse, DocumentType, MessageResponse, TaskResponse, TaskResultResponse, TaskStatus
 from src.core.config import settings
+from src.core.exceptions import InvalidInputError, NotFoundError
 from src.core.logger import get_logger
+from src.database.mongodb import DocumentRepository, cv_repository, jd_repository
+from src.schemas.cv import CVInformation
+from src.schemas.jd import JDRequirements
+from src.services.extract_service import SUPPORTED_EXTENSIONS
 
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
 
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
-MAX_FILE_SIZE = settings.MAX_FILE_SIZE_MB * 1024 * 1024
+_CHUNK_SIZE = 1024 * 1024
+_PROGRESS_STATES = {TaskStatus.STARTED.value, TaskStatus.EXTRACTING.value, TaskStatus.PARSING.value}
 
 
-def _validate_extension(filename: str) -> str:
-    ext = os.path.splitext(filename)[1].lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Định dạng '{ext}' không được hỗ trợ. Chấp nhận: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
-        )
-    return ext
+# ══════════════════════════════════════════════
+#  Upload & task tracking
+# ══════════════════════════════════════════════
 
 
-# ── POST /documents/upload ──
+async def _save_upload(file: UploadFile, ext: str) -> Path:
+    """Stream the upload to disk, enforcing the size limit without loading it all in memory."""
+    upload_dir = Path(settings.UPLOAD_DIR).resolve()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    path = upload_dir / f"{uuid.uuid4().hex}{ext}"
+
+    size = 0
+    try:
+        with path.open("wb") as out:
+            while chunk := await file.read(_CHUNK_SIZE):
+                size += len(chunk)
+                if size > settings.max_file_size_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail=f"File vượt quá giới hạn {settings.MAX_FILE_SIZE_MB}MB",
+                    )
+                await run_in_threadpool(out.write, chunk)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+    if size == 0:
+        path.unlink(missing_ok=True)
+        raise InvalidInputError("File rỗng")
+    logger.info("Uploaded %s -> %s (%d bytes)", file.filename, path.name, size)
+    return path
+
 
 @router.post(
     "/upload",
@@ -39,50 +62,25 @@ def _validate_extension(filename: str) -> str:
     status_code=status.HTTP_202_ACCEPTED,
     summary="Upload file và gửi vào hàng đợi xử lý",
 )
-async def upload_document(
-    file: UploadFile = File(...),
-    doc_type: DocumentType = Form(...)
-):
-    """Upload file tài liệu, lưu vào disk, gửi task xử lý vào Celery queue.
-
-    - Giới hạn kích thước: {MAX_FILE_SIZE_MB} MB
-    - Định dạng hỗ trợ: .pdf, .docx, .txt, .png, .jpg, .jpeg
-    """
-    # Validate extension
-    ext = _validate_extension(file.filename)
-
-    # Validate file size (đọc nhanh content_type header trước, đọc thực tế sau)
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File vượt quá giới hạn {settings.MAX_FILE_SIZE_MB}MB",
+async def upload_document(file: UploadFile = File(...), doc_type: DocumentType = Form(...)):
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise InvalidInputError(
+            f"Định dạng '{ext or 'không xác định'}' không được hỗ trợ. "
+            f"Chấp nhận: {', '.join(sorted(SUPPORTED_EXTENSIONS))}"
         )
 
-    # Lưu file
-    upload_dir = os.path.abspath(settings.UPLOAD_DIR)
-    os.makedirs(upload_dir, exist_ok=True)
+    path = await _save_upload(file, ext)
 
-    safe_filename = f"{uuid.uuid4().hex}{ext}"
-    file_path = os.path.join(upload_dir, safe_filename)
-
-    with open(file_path, "wb") as f:
-        f.write(content)
-
-    logger.info(f"File uploaded: {file.filename} -> {file_path} ({len(content)} bytes)")
-
-    # Gửi task vào Celery
     from worker.tasks import process_cv, process_jd
-    
-    if doc_type == DocumentType.CV:
-        task = process_cv.delay(file_path)
-    elif doc_type == DocumentType.JD:
-        task = process_jd.delay(file_path)
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="doc_type phải là 'cv' hoặc 'jd'",
-        )
+
+    task_fn = process_cv if doc_type == DocumentType.CV else process_jd
+    try:
+        task = task_fn.delay(str(path))
+    except Exception as exc:
+        path.unlink(missing_ok=True)
+        logger.exception("Failed to enqueue processing task")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Hàng đợi xử lý tạm thời không khả dụng") from exc
 
     return TaskResponse(
         task_id=task.id,
@@ -91,127 +89,98 @@ async def upload_document(
     )
 
 
-# Đã xóa /documents/process
-
-@router.get(
-    "/tasks/{task_id}",
-    response_model=TaskResultResponse,
-    summary="Kiểm tra trạng thái và kết quả task",
-)
+@router.get("/tasks/{task_id}", response_model=TaskResultResponse, summary="Kiểm tra trạng thái và kết quả task")
 async def get_task_status(task_id: str):
-    """Lấy trạng thái hiện tại và kết quả (nếu đã xong) của một task."""
     from worker.celery_app import celery_app
+
     result = celery_app.AsyncResult(task_id)
+    state = result.state
+    response = TaskResultResponse(task_id=task_id, status=state)
 
-    response = TaskResultResponse(
-        task_id=task_id,
-        status=result.state,
-    )
-
-    if result.state == "SUCCESS":
+    if state == TaskStatus.SUCCESS.value:
         response.result = result.result
-    elif result.state == "FAILURE":
+    elif state == TaskStatus.FAILURE.value:
         response.error = str(result.result)
-    elif result.state in ("EXTRACTING", "CHUNKING", "UPSERTING"):
-        response.result = result.info  # meta dict từ update_state
-
+    elif state in _PROGRESS_STATES and isinstance(result.info, dict):
+        response.result = result.info
     return response
 
 
-# ── DELETE /documents/tasks/{task_id} ──
-
-@router.delete(
-    "/tasks/{task_id}",
-    status_code=status.HTTP_200_OK,
-    summary="Hủy một task đang chờ hoặc đang chạy",
-)
+@router.delete("/tasks/{task_id}", summary="Hủy một task đang chờ hoặc đang chạy")
 async def revoke_task(task_id: str):
-    """Hủy task. Nếu task đang chạy, sẽ gửi signal terminate."""
     from worker.celery_app import celery_app
-    celery_app.control.revoke(task_id, terminate=True, signal="SIGTERM")
 
-    logger.info(f"Task {task_id} đã được yêu cầu hủy")
-    return {"task_id": task_id, "status": "REVOKED", "message": "Task đã được gửi lệnh hủy"}
+    await run_in_threadpool(celery_app.control.revoke, task_id, terminate=True, signal="SIGTERM")
+    logger.info("Revoke requested for task %s", task_id)
+    return {"task_id": task_id, "status": TaskStatus.REVOKED.value, "message": "Task đã được gửi lệnh hủy"}
 
 
-# ── GET /documents/cvs & /documents/jds ──
+# ══════════════════════════════════════════════
+#  CRUD (shared implementation for CV and JD)
+# ══════════════════════════════════════════════
 
-@router.get("/cvs", summary="Lấy danh sách CV đã được xử lý")
+
+async def _get_or_404(repo: DocumentRepository, doc_id: str, label: str) -> dict[str, Any]:
+    doc = await repo.get(doc_id)
+    if not doc:
+        raise NotFoundError(f"{label} không tồn tại")
+    return doc
+
+
+async def _update(repo: DocumentRepository, schema: type[BaseModel], doc_id: str, data: dict, label: str):
+    existing = await _get_or_404(repo, doc_id, label)
+    # Validate the merged document so edits can never corrupt the stored schema.
+    try:
+        validated = schema.model_validate({**existing, **data})
+    except ValidationError as exc:
+        raise InvalidInputError(f"Dữ liệu {label} không hợp lệ: {exc}") from exc
+    await repo.update(doc_id, validated.model_dump())
+    return MessageResponse(message="Cập nhật thành công")
+
+
+async def _delete(repo: DocumentRepository, doc_id: str, label: str):
+    if not await repo.delete(doc_id):
+        raise NotFoundError(f"{label} không tồn tại")
+    return MessageResponse(message=f"Xóa {label} thành công")
+
+
+@router.get("/cvs", response_model=DataResponse, summary="Lấy danh sách CV đã được xử lý")
 async def list_cvs():
-    from src.database.mongodb import MongoDBClient
-    cvs = await MongoDBClient.get_all_cvs()
-    return {"data": cvs}
+    items = await cv_repository.list_summaries()
+    return DataResponse(data=[{"id": i["id"], "name": i["label"]} for i in items])
 
-@router.get("/cvs/{cv_id}", summary="Lấy chi tiết 1 CV")
+
+@router.get("/cvs/{cv_id}", response_model=DataResponse, summary="Lấy chi tiết 1 CV")
 async def get_cv(cv_id: str):
-    from src.database.mongodb import MongoDBClient
-    try:
-        cv = await MongoDBClient.get_cv_by_id(cv_id)
-        if not cv:
-            raise HTTPException(status_code=404, detail="CV không tồn tại")
-        return {"data": cv}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return DataResponse(data=await _get_or_404(cv_repository, cv_id, "CV"))
 
-@router.get("/jds", summary="Lấy danh sách JD đã được xử lý")
-async def list_jds():
-    from src.database.mongodb import MongoDBClient
-    jds = await MongoDBClient.get_all_jds()
-    return {"data": jds}
 
-@router.get("/jds/{jd_id}", summary="Lấy chi tiết 1 JD")
-async def get_jd(jd_id: str):
-    from src.database.mongodb import MongoDBClient
-    try:
-        jd = await MongoDBClient.get_jd_by_id(jd_id)
-        if not jd:
-            raise HTTPException(status_code=404, detail="JD không tồn tại")
-        return {"data": jd}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+@router.put("/cvs/{cv_id}", response_model=MessageResponse, summary="Cập nhật chi tiết 1 CV")
+async def update_cv(cv_id: str, data: dict[str, Any] = Body(...)):
+    return await _update(cv_repository, CVInformation, cv_id, data, "CV")
 
-@router.put("/cvs/{cv_id}", summary="Cập nhật chi tiết 1 CV")
-async def update_cv(cv_id: str, data: dict):
-    from src.database.mongodb import MongoDBClient
-    try:
-        success = await MongoDBClient.update_cv(cv_id, data)
-        if not success:
-            # Maybe the CV doesn't exist, or no fields were changed
-            pass
-        return {"message": "Cập nhật thành công"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
 
-@router.put("/jds/{jd_id}", summary="Cập nhật chi tiết 1 JD")
-async def update_jd(jd_id: str, data: dict):
-    from src.database.mongodb import MongoDBClient
-    try:
-        success = await MongoDBClient.update_jd(jd_id, data)
-        if not success:
-            pass
-        return {"message": "Cập nhật thành công"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-@router.delete("/cvs/{cv_id}", summary="Xóa 1 CV")
+@router.delete("/cvs/{cv_id}", response_model=MessageResponse, summary="Xóa 1 CV")
 async def delete_cv(cv_id: str):
-    from src.database.mongodb import MongoDBClient
-    try:
-        success = await MongoDBClient.delete_cv(cv_id)
-        if not success:
-            raise HTTPException(status_code=404, detail="CV không tồn tại")
-        return {"message": "Xóa CV thành công"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return await _delete(cv_repository, cv_id, "CV")
 
-@router.delete("/jds/{jd_id}", summary="Xóa 1 JD")
+
+@router.get("/jds", response_model=DataResponse, summary="Lấy danh sách JD đã được xử lý")
+async def list_jds():
+    items = await jd_repository.list_summaries()
+    return DataResponse(data=[{"id": i["id"], "title": i["label"]} for i in items])
+
+
+@router.get("/jds/{jd_id}", response_model=DataResponse, summary="Lấy chi tiết 1 JD")
+async def get_jd(jd_id: str):
+    return DataResponse(data=await _get_or_404(jd_repository, jd_id, "JD"))
+
+
+@router.put("/jds/{jd_id}", response_model=MessageResponse, summary="Cập nhật chi tiết 1 JD")
+async def update_jd(jd_id: str, data: dict[str, Any] = Body(...)):
+    return await _update(jd_repository, JDRequirements, jd_id, data, "JD")
+
+
+@router.delete("/jds/{jd_id}", response_model=MessageResponse, summary="Xóa 1 JD")
 async def delete_jd(jd_id: str):
-    from src.database.mongodb import MongoDBClient
-    try:
-        success = await MongoDBClient.delete_jd(jd_id)
-        if not success:
-            raise HTTPException(status_code=404, detail="JD không tồn tại")
-        return {"message": "Xóa JD thành công"}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
+    return await _delete(jd_repository, jd_id, "JD")

@@ -1,27 +1,68 @@
-from typing import TypedDict, List, Dict, Any, Annotated, Optional
-from langchain_core.messages import BaseMessage
 import operator
-from src.services.parse_cv import CVInformation
-from src.services.parse_jd import JDRequirements
+from typing import Annotated, Any, TypedDict
 
-class InterviewState(TypedDict):
-    cv_parsed: Optional[CVInformation]
-    jd_parsed: Optional[JDRequirements]
-    topics: List[Dict]
+from langchain_core.messages import BaseMessage
+
+from src.schemas.cv import CVInformation
+from src.schemas.jd import JDRequirements
+
+
+class InterviewState(TypedDict, total=False):
+    cv_parsed: CVInformation
+    jd_parsed: JDRequirements
+
+    topics: list[dict[str, Any]]
     current_topic_index: int
-    messages: Annotated[List[BaseMessage], operator.add]
+    # Index in `messages` where the current topic's conversation starts.
+    topic_start_index: int
+    messages: Annotated[list[BaseMessage], operator.add]
 
-    extracted_evidence: Dict[str, Any]
-    topic_scores: Dict[str, float]
-    score_reasonings: Dict[str, str]
-    final_decision: str
-    report: str
+    extracted_evidence: dict[str, Any]
+    topic_scores: dict[str, float]
+    score_reasonings: dict[str, str]
 
     requires_followup: bool
-    followup_count: int
-    followup_count_per_topic: Dict[str, int]  # Track per-topic followup count
-    errors: List[str]
+    followup_count_per_topic: dict[str, int]
 
-    # Cache slim representations để tránh serialize lại mỗi turn
-    slim_cv_text: Optional[str]
-    slim_jd_text: Optional[str]
+    overall_score: float | None
+    final_decision: str
+    report: str
+    errors: list[str]
+
+    # Compact CV/JD text cached once by the planner to save tokens on every turn.
+    slim_cv_text: str
+    slim_jd_text: str
+
+
+def initial_state(cv: CVInformation, jd: JDRequirements) -> InterviewState:
+    return {
+        "cv_parsed": cv,
+        "jd_parsed": jd,
+        "topics": [],
+        "current_topic_index": 0,
+        "topic_start_index": 0,
+        "messages": [],
+        "extracted_evidence": {},
+        "topic_scores": {},
+        "score_reasonings": {},
+        "requires_followup": False,
+        "followup_count_per_topic": {},
+        "overall_score": None,
+        "final_decision": "",
+        "report": "",
+        "errors": [],
+    }
+
+
+def current_topic(state: InterviewState) -> dict[str, Any]:
+    """Return the active topic or raise if the index is out of range."""
+    topics = state.get("topics", [])
+    idx = state.get("current_topic_index", 0)
+    if idx >= len(topics):
+        raise IndexError(f"Topic index {idx} out of range ({len(topics)} topics)")
+    return topics[idx]
+
+
+def topic_key(state: InterviewState) -> str:
+    idx = state.get("current_topic_index", 0)
+    return current_topic(state).get("topic_name") or f"Topic {idx + 1}"

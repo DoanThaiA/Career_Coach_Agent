@@ -1,62 +1,47 @@
-from langgraph.graph import StateGraph, END
-from langgraph.checkpoint.memory import MemorySaver
+from functools import lru_cache
 
-from src.agents.interview_agent.state import InterviewState
-from src.core.logger import get_logger
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, StateGraph
 
 from src.agents.interview_agent.nodes import (
-    interview_plan,
     early_rejection,
-    question_generator,
     evidence_extractor,
-    scoring_engine,
     followup_decision,
     followup_generator,
+    interview_plan,
+    question_generator,
+    report_generator,
+    scoring_engine,
     topic_completion,
-    report_generator
 )
+from src.agents.interview_agent.state import InterviewState
+from src.core.config import settings
+from src.core.logger import get_logger
 
 logger = get_logger(__name__)
 
+# The graph pauses after these nodes to wait for the candidate's answer.
+INTERRUPT_NODES = ("question_generator_node", "followup_generator_node")
+
 
 def route_after_planner(state: InterviewState) -> str:
-    """Kiểm tra xem quá trình lập kịch bản có lỗi không."""
-    errors = state.get("errors", [])
-    if errors and len(errors) > 0:
-        logger.warning("Luồng rẽ vào early_rejection_node do có lỗi.")
-        return "early_rejection_node"
-    return "question_generator_node"
+    return "early_rejection_node" if state.get("errors") else "question_generator_node"
+
 
 def route_after_decision(state: InterviewState) -> str:
-    """Quyết định hỏi xoáy hay chốt chủ đề dựa trên cờ requires_followup."""
-    if state.get("requires_followup") is True:
-        logger.info("Luồng rẽ vào followup_generator_node (Hỏi xoáy).")
-        return "followup_generator_node"
-    
-    logger.info("Luồng rẽ vào topic_completion_node (Chốt chủ đề).")
-    return "topic_completion_node"
+    return "followup_generator_node" if state.get("requires_followup") else "topic_completion_node"
 
-def route_topic_completion(state: InterviewState) -> str:
-    """Kiểm tra tiến độ danh sách chủ đề."""
-    current_idx = state.get("current_topic_index", 0)
-    topics = state.get("topics", [])
-    
-    if current_idx < len(topics):
-        logger.info("Luồng quay lại question_generator_node (Chủ đề mới).")
+
+def route_after_topic(state: InterviewState) -> str:
+    if state.get("current_topic_index", 0) < len(state.get("topics", [])):
         return "question_generator_node"
-    
-    logger.info("Đã hết chủ đề. Luồng rẽ vào report_generator_node.")
     return "report_generator_node"
 
 
-
-
-def build_interview_graph():
-    """Hàm khởi tạo và biên dịch Graph."""
-    
+def build_interview_graph(checkpointer: BaseCheckpointSaver | None = None):
     workflow = StateGraph(InterviewState)
-    
-    # Thêm tất cả các Node vào Graph
+
     workflow.add_node("interview_plan_node", interview_plan)
     workflow.add_node("early_rejection_node", early_rejection)
     workflow.add_node("question_generator_node", question_generator)
@@ -66,66 +51,39 @@ def build_interview_graph():
     workflow.add_node("followup_generator_node", followup_generator)
     workflow.add_node("topic_completion_node", topic_completion)
     workflow.add_node("report_generator_node", report_generator)
-    
 
-    # Điểm bắt đầu
     workflow.set_entry_point("interview_plan_node")
-    
-    # Rẽ nhánh 1: Sau khi lập kế hoạch
     workflow.add_conditional_edges(
-        "interview_plan_node",
-        route_after_planner,
-        {
-            "early_rejection_node": "early_rejection_node",
-            "question_generator_node": "question_generator_node"
-        }
+        "interview_plan_node", route_after_planner, ["early_rejection_node", "question_generator_node"]
     )
     workflow.add_edge("early_rejection_node", END)
-    
-    # Tuyến tính: Sau khi sinh câu hỏi -> bóc tách -> chấm điểm -> ra quyết định
+
+    # question → (interrupt: candidate answers) → extract → score → decide
     workflow.add_edge("question_generator_node", "evidence_extractor_node")
     workflow.add_edge("evidence_extractor_node", "scoring_engine_node")
     workflow.add_edge("scoring_engine_node", "followup_decision_node")
-    
-    # Rẽ nhánh 2: Quyết định có hỏi phụ không
     workflow.add_conditional_edges(
-        "followup_decision_node",
-        route_after_decision,
-        {
-            "followup_generator_node": "followup_generator_node",
-            "topic_completion_node": "topic_completion_node"
-        }
+        "followup_decision_node", route_after_decision, ["followup_generator_node", "topic_completion_node"]
     )
-    
-    # Nếu sinh câu hỏi phụ xong -> Lại quay về bóc tách (Vòng lặp nhỏ)
     workflow.add_edge("followup_generator_node", "evidence_extractor_node")
-    
-    # Rẽ nhánh 3: Hoàn tất một chủ đề
     workflow.add_conditional_edges(
-        "topic_completion_node",
-        route_topic_completion,
-        {
-            "question_generator_node": "question_generator_node",
-            "report_generator_node": "report_generator_node"
-        }
+        "topic_completion_node", route_after_topic, ["question_generator_node", "report_generator_node"]
     )
-    
-    # Điểm kết thúc: Sinh báo cáo xong là nghỉ
     workflow.add_edge("report_generator_node", END)
-    
-    memory = MemorySaver()
-    
-    # BIÊN DỊCH GRAPH
-    interview_agent = workflow.compile(
-        checkpointer=memory,
 
-        interrupt_after=[
-            "question_generator_node", 
-            "followup_generator_node"
-        ]
+    return workflow.compile(
+        checkpointer=checkpointer or MemorySaver(),
+        interrupt_after=list(INTERRUPT_NODES),
     )
-    
-    return interview_agent
 
-# Khởi tạo instance dùng chung
-interview_app = build_interview_graph()
+
+@lru_cache(maxsize=1)
+def get_interview_graph():
+    if settings.is_production:
+        logger.warning(
+            "Interview sessions use an in-memory checkpointer: they are lost on restart and "
+            "not shared between API workers. Run a single worker or plug in a persistent checkpointer."
+        )
+    graph = build_interview_graph()
+    logger.info("Interview graph compiled")
+    return graph

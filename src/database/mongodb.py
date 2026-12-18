@@ -1,148 +1,137 @@
-import os
-from motor.motor_asyncio import AsyncIOMotorClient
+"""MongoDB access layer (Motor, async)."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from bson import ObjectId
+from bson.errors import InvalidId
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection, AsyncIOMotorDatabase
+
+from src.core.config import settings
 from src.core.logger import get_logger
 
 logger = get_logger(__name__)
 
-MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
-DB_NAME = os.getenv("MONGO_DB_NAME", "recruitment_db")
+CV_COLLECTION = "cv_documents"
+JD_COLLECTION = "jd_documents"
 
-class MongoDBClient:
-    _client: AsyncIOMotorClient = None
-    _db = None
+# Fields a client is never allowed to overwrite through the update endpoints.
+_PROTECTED_FIELDS = {"_id", "id", "task_id", "original_file_path", "created_at"}
+
+
+def _to_object_id(doc_id: str) -> ObjectId | None:
+    try:
+        return ObjectId(doc_id)
+    except (InvalidId, TypeError):
+        return None
+
+
+def _serialize(doc: dict[str, Any] | None) -> dict[str, Any] | None:
+    if doc is not None:
+        doc["_id"] = str(doc["_id"])
+    return doc
+
+
+class MongoDB:
+    """Process-wide Motor client holder.
+
+    Motor binds to the event loop it was first used on, so the Celery worker
+    calls `reset()` whenever it creates a new loop.
+    """
+
+    _client: AsyncIOMotorClient | None = None
 
     @classmethod
-    def get_client(cls):
+    def client(cls) -> AsyncIOMotorClient:
         if cls._client is None:
-            logger.info(f"Khởi tạo MongoDB client tới {MONGO_URI}")
-            cls._client = AsyncIOMotorClient(MONGO_URI)
-            cls._db = cls._client[DB_NAME]
+            logger.info("Connecting to MongoDB database '%s'", settings.MONGO_DB_NAME)
+            cls._client = AsyncIOMotorClient(settings.MONGO_URI, serverSelectionTimeoutMS=5000, tz_aware=True)
         return cls._client
 
     @classmethod
-    def get_db(cls):
-        if cls._db is None:
-            cls.get_client()
-        return cls._db
+    def db(cls) -> AsyncIOMotorDatabase:
+        return cls.client()[settings.MONGO_DB_NAME]
 
     @classmethod
-    async def insert_cv(cls, cv_data: dict) -> str:
-        """Lưu trữ cấu trúc CV vào MongoDB."""
-        db = cls.get_db()
-        collection = db["cv_documents"]
-        result = await collection.insert_one(cv_data)
-        logger.info(f"Đã lưu CV vào MongoDB với ID: {result.inserted_id}")
-        return str(result.inserted_id)
+    def collection(cls, name: str) -> AsyncIOMotorCollection:
+        return cls.db()[name]
 
     @classmethod
-    async def insert_jd(cls, jd_data: dict) -> str:
-        """Lưu trữ cấu trúc JD vào MongoDB."""
-        db = cls.get_db()
-        collection = db["jd_documents"]
-        result = await collection.insert_one(jd_data)
-        logger.info(f"Đã lưu JD vào MongoDB với ID: {result.inserted_id}")
-        return str(result.inserted_id)
+    def reset(cls) -> None:
+        if cls._client is not None:
+            cls._client.close()
+        cls._client = None
+
+    @classmethod
+    async def ping(cls) -> bool:
+        try:
+            await cls.client().admin.command("ping")
+            return True
+        except Exception:
+            return False
 
     @classmethod
     async def ensure_indexes(cls) -> None:
-        """Tạo indexes khi khởi động server — chạy 1 lần, idempotent."""
-        db = cls.get_db()
-        await db["cv_documents"].create_index([("_id", 1)])
-        await db["cv_documents"].create_index([("task_id", 1)])
-        await db["jd_documents"].create_index([("_id", 1)])
-        await db["jd_documents"].create_index([("task_id", 1)])
-        logger.info("✔ MongoDB indexes đã được tạo")
+        """Create indexes (idempotent)."""
+        for name in (CV_COLLECTION, JD_COLLECTION):
+            await cls.collection(name).create_index("task_id")
+            await cls.collection(name).create_index("created_at")
+        logger.info("MongoDB indexes ensured")
 
-    @classmethod
-    async def get_all_cvs(cls) -> list:
-        db = cls.get_db()
-        # Lấy cả candidate_info lẫn original_file_path để có tên hiển thị đúng
-        cursor = db["cv_documents"].find(
-            {},
-            {"candidate_info": 1, "original_file_path": 1, "created_at": 1}
-        ).sort("_id", -1)
-        result = []
+
+class DocumentRepository:
+    """CRUD for parsed CV / JD documents stored in a single collection."""
+
+    def __init__(self, collection_name: str, display_field: str):
+        self._collection_name = collection_name
+        # Dotted path used as the human-readable label in list views.
+        self._display_field = display_field
+
+    @property
+    def _col(self) -> AsyncIOMotorCollection:
+        return MongoDB.collection(self._collection_name)
+
+    async def insert(self, data: dict[str, Any]) -> str:
+        doc = {**data, "created_at": datetime.now(UTC)}
+        result = await self._col.insert_one(doc)
+        logger.info("Inserted document %s into %s", result.inserted_id, self._collection_name)
+        return str(result.inserted_id)
+
+    async def get(self, doc_id: str) -> dict[str, Any] | None:
+        oid = _to_object_id(doc_id)
+        if oid is None:
+            return None
+        return _serialize(await self._col.find_one({"_id": oid}))
+
+    async def list_summaries(self, limit: int = 500) -> list[dict[str, str]]:
+        projection = {self._display_field: 1, "original_file_path": 1}
+        cursor = self._col.find({}, projection).sort("_id", -1).limit(limit)
+        items = []
         async for doc in cursor:
-            # Thử lấy full_name từ candidate_info trước, fallback về file path
-            candidate_info = doc.get("candidate_info") or {}
-            name = (
-                candidate_info.get("full_name")
-                or doc.get("original_file_path", "Unknown")
-            )
-            result.append({"id": str(doc["_id"]), "name": name})
-        return result
+            label: Any = doc
+            for part in self._display_field.split("."):
+                label = label.get(part) if isinstance(label, dict) else None
+            items.append({"id": str(doc["_id"]), "label": label or doc.get("original_file_path") or "Unknown"})
+        return items
 
-    @classmethod
-    async def get_cv_by_id(cls, cv_id: str) -> dict:
-        from bson.objectid import ObjectId
-        db = cls.get_db()
-        doc = await db["cv_documents"].find_one({"_id": ObjectId(cv_id)})
-        if doc:
-            doc["_id"] = str(doc["_id"])
-        return doc
+    async def update(self, doc_id: str, data: dict[str, Any]) -> bool:
+        """Return True if the document exists (whether or not anything changed)."""
+        oid = _to_object_id(doc_id)
+        if oid is None:
+            return False
+        update = {k: v for k, v in data.items() if k not in _PROTECTED_FIELDS}
+        if not update:
+            return await self._col.count_documents({"_id": oid}, limit=1) > 0
+        result = await self._col.update_one({"_id": oid}, {"$set": update})
+        return result.matched_count > 0
 
-    @classmethod
-    async def get_all_jds(cls) -> list:
-        db = cls.get_db()
-        cursor = db["jd_documents"].find({}, {"job_title": 1, "original_file_path": 1, "created_at": 1}).sort("_id", -1)
-        return [{"id": str(doc["_id"]), "title": doc.get("job_title") or doc.get("original_file_path", "Unknown")} async for doc in cursor]
-
-    @classmethod
-    async def get_jd_by_id(cls, jd_id: str) -> dict:
-        from bson.objectid import ObjectId
-        db = cls.get_db()
-        doc = await db["jd_documents"].find_one({"_id": ObjectId(jd_id)})
-        if doc:
-            doc["_id"] = str(doc["_id"])
-        return doc
-
-    @classmethod
-    async def update_cv(cls, cv_id: str, cv_data: dict) -> bool:
-        """Cập nhật dữ liệu CV."""
-        from bson.objectid import ObjectId
-        db = cls.get_db()
-        
-        # Bỏ đi _id và id nếu có trong data update để tránh lỗi Mongo
-        update_data = cv_data.copy()
-        update_data.pop("_id", None)
-        update_data.pop("id", None)
-        
-        result = await db["cv_documents"].update_one(
-            {"_id": ObjectId(cv_id)},
-            {"$set": update_data}
-        )
-        return result.modified_count > 0
-
-    @classmethod
-    async def update_jd(cls, jd_id: str, jd_data: dict) -> bool:
-        """Cập nhật dữ liệu JD."""
-        from bson.objectid import ObjectId
-        db = cls.get_db()
-        
-        # Bỏ đi _id và id nếu có trong data update để tránh lỗi Mongo
-        update_data = jd_data.copy()
-        update_data.pop("_id", None)
-        update_data.pop("id", None)
-        
-        result = await db["jd_documents"].update_one(
-            {"_id": ObjectId(jd_id)},
-            {"$set": update_data}
-        )
-        return result.modified_count > 0
-
-    @classmethod
-    async def delete_cv(cls, cv_id: str) -> bool:
-        """Xóa một CV khỏi MongoDB."""
-        from bson.objectid import ObjectId
-        db = cls.get_db()
-        result = await db["cv_documents"].delete_one({"_id": ObjectId(cv_id)})
+    async def delete(self, doc_id: str) -> bool:
+        oid = _to_object_id(doc_id)
+        if oid is None:
+            return False
+        result = await self._col.delete_one({"_id": oid})
         return result.deleted_count > 0
 
-    @classmethod
-    async def delete_jd(cls, jd_id: str) -> bool:
-        """Xóa một JD khỏi MongoDB."""
-        from bson.objectid import ObjectId
-        db = cls.get_db()
-        result = await db["jd_documents"].delete_one({"_id": ObjectId(jd_id)})
-        return result.deleted_count > 0
 
+cv_repository = DocumentRepository(CV_COLLECTION, display_field="candidate_info.full_name")
+jd_repository = DocumentRepository(JD_COLLECTION, display_field="job_info.job_title")

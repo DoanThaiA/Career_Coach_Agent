@@ -1,6 +1,5 @@
 from langchain_core.prompts import ChatPromptTemplate
 
-
 GENERATE_FEEDBACK_PROMPT = ChatPromptTemplate.from_template("""
 Bạn là chuyên gia tư vấn nghề nghiệp, đang giúp một ỨNG VIÊN tự đánh giá CV của họ so với
 vị trí "{job_title}". Đây KHÔNG phải bước sàng lọc để loại ứng viên - hãy viết với giọng

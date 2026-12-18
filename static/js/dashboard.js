@@ -1,858 +1,791 @@
-document.addEventListener('DOMContentLoaded', () => {
-    // ── Navigation ──
-    const navItems = document.querySelectorAll('.nav-item');
-    const sections = document.querySelectorAll('.page-section');
+/* Dashboard: overview, document library & uploads, evaluation. */
+(() => {
+  "use strict";
+  const { icon, esc, safeUrl, initials, $, $$, api, stream, toast, confirmDialog, initTheme, loadHealth } = window.CC;
 
-    navItems.forEach(item => {
-        item.addEventListener('click', (e) => {
-            e.preventDefault();
-            navItems.forEach(nav => nav.classList.remove('active'));
-            item.classList.add('active');
+  const VIEW_TITLES = { overview: "Tổng quan", documents: "Tài liệu", evaluate: "Đánh giá & Phỏng vấn" };
+  const TYPE_LABEL = { cv: "CV", jd: "JD" };
 
-            const targetId = item.getAttribute('data-target');
-            sections.forEach(sec => sec.classList.add('hidden'));
-            document.getElementById(targetId).classList.remove('hidden');
+  const state = {
+    cvs: [],
+    jds: [],
+    loaded: false,
+    libTab: "cv",
+    libQuery: "",
+    pickQuery: { cv: "", jd: "" },
+    selected: { cv: null, jd: null },
+    drawer: { type: null, id: null, doc: null, draft: null },
+  };
 
-            if (targetId === 'database') {
-                loadDatabase();
-            }
-        });
+  // ── Utilities ─────────────────────────────────────────────────────────
+  function hydrateIcons(root = document) {
+    $$("[data-icon]", root).forEach((el) => {
+      el.innerHTML = icon(el.dataset.icon, el.dataset.cls || "");
+      el.removeAttribute("data-icon");
     });
+  }
 
-    // ── Upload Logic ──
-    const handleUpload = async (fileInputId, statusId, docType) => {
-        const fileInput = document.getElementById(fileInputId);
-        const statusEl = document.getElementById(statusId);
+  const docName = (type, item) => item.name || item.title || "Không có tên";
+  const shortId = (id) => String(id).slice(-6);
 
-        fileInput.addEventListener('change', async (e) => {
-            const file = e.target.files[0];
-            if (!file) return;
+  // ── Navigation ────────────────────────────────────────────────────────
+  function showView(name) {
+    if (!VIEW_TITLES[name]) name = "overview";
+    $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
+    $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.view === name));
+    $("#topbar-title").textContent = VIEW_TITLES[name];
+    $("#sidebar").classList.remove("open");
+    if (location.hash.slice(1) !== name) history.replaceState(null, "", `#${name}`);
+    window.scrollTo({ top: 0 });
+  }
 
-            const formData = new FormData();
-            formData.append('file', file);
-            formData.append('doc_type', docType);
+  // ── Data ──────────────────────────────────────────────────────────────
+  async function loadDocuments() {
+    try {
+      const [cvs, jds] = await Promise.all([api("/documents/cvs"), api("/documents/jds")]);
+      state.cvs = cvs.data;
+      state.jds = jds.data;
+      state.loaded = true;
+      // Drop selections that no longer exist.
+      for (const type of ["cv", "jd"]) {
+        const list = type === "cv" ? state.cvs : state.jds;
+        if (state.selected[type] && !list.some((d) => d.id === state.selected[type].id)) state.selected[type] = null;
+      }
+    } catch (err) {
+      toast("Không tải được danh sách tài liệu", err.message, "error");
+    }
+    renderAll();
+  }
 
-            statusEl.innerHTML = `<span class="status-pending"><i class="fa-solid fa-spinner fa-spin"></i> Uploading...</span>`;
+  function renderAll() {
+    renderStats();
+    renderRecent();
+    renderLibrary();
+    renderPicker("cv");
+    renderPicker("jd");
+    renderSelection();
+  }
 
-            try {
-                const res = await fetch('/api/v1/documents/upload', {
-                    method: 'POST',
-                    body: formData
-                });
-                const data = await res.json();
+  function renderStats() {
+    const { cvs, jds } = state;
+    $("#stat-cv").textContent = cvs.length;
+    $("#stat-jd").textContent = jds.length;
+    $("#stat-pairs").textContent = cvs.length * jds.length;
+    $("#nav-doc-count").textContent = cvs.length + jds.length;
+    $("#tab-cv-count").textContent = `(${cvs.length})`;
+    $("#tab-jd-count").textContent = `(${jds.length})`;
+  }
 
-                if (res.ok) {
-                    statusEl.innerHTML = `<span class="status-pending"><i class="fa-solid fa-clock"></i> Processing (Task ID: ${data.task_id.substring(0, 8)}...)</span>`;
-                    pollTask(data.task_id, statusEl);
-                } else {
-                    statusEl.innerHTML = `<span class="status-error"><i class="fa-solid fa-circle-xmark"></i> ${data.detail}</span>`;
-                }
-            } catch (err) {
-                statusEl.innerHTML = `<span class="status-error"><i class="fa-solid fa-circle-xmark"></i> Upload failed</span>`;
-            }
-        });
-    };
+  const avatarHtml = (type, name) =>
+    `<div class="avatar ${type === "jd" ? "avatar-jd" : ""}">${type === "jd" ? icon("briefcase", "icon-sm") : esc(initials(name))}</div>`;
 
-    handleUpload('cv-file', 'cv-status', 'cv');
-    handleUpload('jd-file', 'jd-status', 'jd');
+  function emptyState(iconName, title, text, action = "") {
+    return `<div class="empty"><div class="empty-icon">${icon(iconName)}</div><h4>${esc(title)}</h4><p>${esc(text)}</p>${action}</div>`;
+  }
 
-    const pollTask = async (taskId, statusEl) => {
-        const interval = setInterval(async () => {
-            try {
-                const res = await fetch(`/api/v1/documents/tasks/${taskId}`);
-                const data = await res.json();
+  function skeletonRows(n = 3) {
+    return Array.from({ length: n }, () =>
+      `<div class="list-item"><div class="skeleton" style="width:34px;height:34px"></div><div class="list-item-main"><div class="skeleton" style="height:12px;width:45%"></div><div class="skeleton" style="height:10px;width:25%;margin-top:6px"></div></div></div>`,
+    ).join("");
+  }
 
-                if (data.status === 'SUCCESS') {
-                    clearInterval(interval);
-                    statusEl.innerHTML = `<span class="status-success"><i class="fa-solid fa-circle-check"></i> Processed Successfully!</span>`;
-                    updateStats();
-                } else if (data.status === 'FAILURE') {
-                    clearInterval(interval);
-                    statusEl.innerHTML = `<span class="status-error"><i class="fa-solid fa-circle-xmark"></i> Processing Failed</span>`;
-                }
-            } catch (err) {
-                console.error(err);
-            }
-        }, 3000);
-    };
+  function renderRecent() {
+    const el = $("#recent-list");
+    if (!state.loaded) return (el.innerHTML = skeletonRows());
+    const items = [
+      ...state.cvs.slice(0, 3).map((d) => ({ ...d, type: "cv" })),
+      ...state.jds.slice(0, 3).map((d) => ({ ...d, type: "jd" })),
+    ];
+    if (!items.length) {
+      el.innerHTML = emptyState("file", "Chưa có tài liệu", "Tải CV hoặc JD đầu tiên để bắt đầu.",
+        `<button class="btn btn-primary btn-sm" data-goto="documents">${icon("upload", "icon-sm")}Tải lên</button>`);
+      return;
+    }
+    el.innerHTML = items.map((d) => {
+      const name = docName(d.type, d);
+      return `<div class="list-item selectable" data-open="${d.type}:${esc(d.id)}">
+        ${avatarHtml(d.type, name)}
+        <div class="list-item-main"><div class="list-item-title truncate">${esc(name)}</div><div class="list-item-sub">${d.type === "cv" ? "Hồ sơ ứng viên" : "Mô tả công việc"}</div></div>
+        <span class="badge ${d.type === "cv" ? "badge-primary" : "badge-success"}">${TYPE_LABEL[d.type]}</span>
+      </div>`;
+    }).join("");
+  }
 
+  function renderLibrary() {
+    const el = $("#library");
+    if (!state.loaded) return (el.innerHTML = skeletonRows(4));
+    const type = state.libTab;
+    const q = state.libQuery.trim().toLowerCase();
+    const items = (type === "cv" ? state.cvs : state.jds).filter((d) => !q || docName(type, d).toLowerCase().includes(q));
 
-    // ── Database & Selection Logic ──
-    let selectedCV = null;
-    let selectedJD = null;
+    if (!items.length) {
+      el.innerHTML = q
+        ? emptyState("search", "Không tìm thấy kết quả", `Không có ${TYPE_LABEL[type]} nào khớp với “${state.libQuery}”.`)
+        : emptyState(type === "cv" ? "user" : "briefcase", `Chưa có ${TYPE_LABEL[type]} nào`, "Kéo thả file vào khu vực tải lên phía trên để bắt đầu.");
+      return;
+    }
+    el.innerHTML = items.map((d) => {
+      const name = docName(type, d);
+      return `<div class="list-item">
+        ${avatarHtml(type, name)}
+        <div class="list-item-main">
+          <div class="list-item-title truncate" title="${esc(name)}">${esc(name)}</div>
+          <div class="list-item-sub mono">#${esc(shortId(d.id))}</div>
+        </div>
+        <div class="list-item-actions">
+          <button class="btn btn-ghost btn-sm" data-open="${type}:${esc(d.id)}" title="Xem chi tiết">${icon("eye", "icon-sm")}Xem</button>
+          <button class="btn btn-ghost btn-icon btn-sm" data-edit="${type}:${esc(d.id)}" title="Chỉnh sửa">${icon("edit", "icon-sm")}</button>
+          <button class="btn btn-ghost btn-icon btn-sm" data-delete="${type}:${esc(d.id)}" title="Xóa" style="color:var(--danger)">${icon("trash", "icon-sm")}</button>
+        </div>
+      </div>`;
+    }).join("");
+  }
 
-    const loadDatabase = async () => {
-        try {
-            const [cvRes, jdRes] = await Promise.all([
-                fetch('/api/v1/documents/cvs'),
-                fetch('/api/v1/documents/jds')
-            ]);
+  function renderPicker(type) {
+    const el = $(`#pick-${type}`);
+    if (!state.loaded) return (el.innerHTML = skeletonRows());
+    const q = state.pickQuery[type].trim().toLowerCase();
+    const all = type === "cv" ? state.cvs : state.jds;
+    const items = all.filter((d) => !q || docName(type, d).toLowerCase().includes(q));
+    if (!all.length) {
+      el.innerHTML = emptyState(type === "cv" ? "user" : "briefcase", `Chưa có ${TYPE_LABEL[type]}`, "Hãy tải tài liệu lên trước.",
+        `<button class="btn btn-secondary btn-sm" data-goto="documents">${icon("upload", "icon-sm")}Tải lên</button>`);
+      return;
+    }
+    if (!items.length) return (el.innerHTML = emptyState("search", "Không tìm thấy", "Thử từ khóa khác."));
+    el.innerHTML = items.map((d) => {
+      const name = docName(type, d);
+      const selected = state.selected[type]?.id === d.id;
+      return `<div class="list-item selectable ${selected ? "selected" : ""}" data-pick="${type}:${esc(d.id)}" role="option" aria-selected="${selected}" tabindex="0">
+        ${avatarHtml(type, name)}
+        <div class="list-item-main"><div class="list-item-title truncate">${esc(name)}</div><div class="list-item-sub mono">#${esc(shortId(d.id))}</div></div>
+        <div class="check">${icon("check")}</div>
+      </div>`;
+    }).join("");
+  }
 
-            const cvData = await cvRes.json();
-            const jdData = await jdRes.json();
+  function renderSelection() {
+    for (const type of ["cv", "jd"]) {
+      const slot = $(`#slot-${type}`);
+      const sel = state.selected[type];
+      slot.classList.toggle("empty-slot", !sel);
+      slot.querySelector(".truncate").textContent = sel ? sel.name : type === "cv" ? "Chưa chọn CV" : "Chưa chọn JD";
+      slot.title = sel ? sel.name : "";
+    }
+    const ready = state.selected.cv && state.selected.jd;
+    $("#btn-evaluate").disabled = !ready;
+    $("#btn-interview").disabled = !ready;
+  }
 
-            renderList('cv-list', cvData.data, 'cv');
-            renderList('jd-list', jdData.data, 'jd');
+  // ── Uploads ───────────────────────────────────────────────────────────
+  const TASK_STEPS = {
+    PENDING: [8, "Đang chờ trong hàng đợi"],
+    STARTED: [20, "Bắt đầu xử lý"],
+    EXTRACTING: [40, "Đang đọc nội dung tài liệu"],
+    PARSING: [70, "AI đang phân tích thông tin"],
+    RETRY: [40, "Đang thử lại"],
+  };
+  const MAX_SIZE = 10 * 1024 * 1024;
+  const ALLOWED = [".pdf", ".docx", ".txt"];
 
-            document.getElementById('total-cvs').innerText = cvData.data.length;
-            document.getElementById('total-jds').innerText = jdData.data.length;
-        } catch (e) {
-            console.error("Error loading DB", e);
-        }
-    };
+  function addTaskRow(file, type) {
+    $("#task-card").classList.remove("hidden");
+    const row = document.createElement("div");
+    row.className = "task";
+    row.innerHTML = `
+      <div class="task-icon">${icon(type === "cv" ? "user" : "briefcase")}</div>
+      <div class="task-main">
+        <div class="row"><span class="task-name truncate">${esc(file.name)}</span><span class="badge">${TYPE_LABEL[type]}</span></div>
+        <div class="task-status"><span class="spinner" style="width:12px;height:12px"></span><span class="task-text">Đang tải lên…</span></div>
+        <div class="progress"><div class="progress-bar indeterminate"></div></div>
+      </div>`;
+    $("#task-list").prepend(row);
+    return row;
+  }
 
-    const renderList = (containerId, items, type) => {
-        const container = document.getElementById(containerId);
-        container.innerHTML = '';
+  function setTask(row, { pct, text, status }) {
+    const bar = row.querySelector(".progress-bar");
+    const st = row.querySelector(".task-status");
+    if (status === "success" || status === "error") {
+      bar.classList.remove("indeterminate");
+      bar.style.width = "100%";
+      bar.style.background = status === "success" ? "var(--success)" : "var(--danger)";
+      st.innerHTML = `${icon(status === "success" ? "checkCircle" : "alert", "icon-sm")}<span>${esc(text)}</span>`;
+      st.style.color = status === "success" ? "var(--success)" : "var(--danger)";
+      row.querySelector(".task-icon").style.color = st.style.color;
+    } else {
+      bar.classList.remove("indeterminate");
+      bar.style.width = `${pct}%`;
+      row.querySelector(".task-text").textContent = text;
+    }
+  }
 
-        items.forEach(item => {
-            const div = document.createElement('div');
-            div.className = 'list-item';
-            div.style.display = 'flex';
-            div.style.justifyContent = 'space-between';
-            div.style.alignItems = 'center';
+  async function uploadFile(file, type) {
+    const ext = `.${file.name.split(".").pop().toLowerCase()}`;
+    if (!ALLOWED.includes(ext)) return toast("Định dạng không hỗ trợ", `${file.name}: chỉ chấp nhận PDF, DOCX, TXT`, "error");
+    if (file.size > MAX_SIZE) return toast("File quá lớn", `${file.name} vượt quá 10MB`, "error");
 
-            // Display name or original file path
-            const displayName = item.name || item.title || item.original_file_path || "Unknown Document";
-            div.innerHTML = `
-                <div style="flex:1; cursor:pointer; overflow: hidden; padding-right: 10px;" class="item-select-area">
-                    <strong style="display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${displayName}">${displayName}</strong>
-                    <small style="color:var(--text-muted)">ID: ${item.id.substring(0, 8)}...</small>
-                </div>
-                <button class="btn btn-secondary btn-edit-doc" style="padding: 6px 10px; font-size: 12px; margin-left: 10px;" title="View & Edit Extracted Data">
-                    <i class="fa-solid fa-eye"></i> View/Edit
-                </button>
-                <button class="btn btn-danger btn-delete-doc" style="padding: 6px 10px; font-size: 12px; margin-left: 5px; background: #dc3545; color: white; border: none; border-radius: 4px; cursor: pointer;" title="Delete Document">
-                    <i class="fa-solid fa-trash"></i>
-                </button>
-            `;
+    const row = addTaskRow(file, type);
+    const form = new FormData();
+    form.append("file", file);
+    form.append("doc_type", type);
+    try {
+      const { task_id } = await api("/documents/upload", { method: "POST", form });
+      await pollTask(task_id, row, file, type);
+    } catch (err) {
+      setTask(row, { status: "error", text: err.message });
+    }
+  }
 
-            // Select logic
-            div.querySelector('.item-select-area').addEventListener('click', () => {
-                // Highlight
-                Array.from(container.children).forEach(c => c.classList.remove('selected'));
-                div.classList.add('selected');
+  async function pollTask(taskId, row, file, type) {
+    const started = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1500));
+      let data;
+      try {
+        data = await api(`/documents/tasks/${encodeURIComponent(taskId)}`);
+      } catch (err) {
+        setTask(row, { status: "error", text: `Mất kết nối khi kiểm tra trạng thái: ${err.message}` });
+        return;
+      }
+      if (data.status === "SUCCESS") {
+        const secs = data.result?.elapsed_seconds;
+        setTask(row, { status: "success", text: `Hoàn tất${secs ? ` trong ${secs}s` : ""}` });
+        toast("Xử lý thành công", `${file.name} đã được thêm vào thư viện`, "success");
+        state.libTab = type;
+        syncLibTabs();
+        await loadDocuments();
+        return;
+      }
+      if (data.status === "FAILURE" || data.status === "REVOKED") {
+        setTask(row, { status: "error", text: data.error || "Xử lý thất bại" });
+        toast("Xử lý thất bại", data.error || file.name, "error");
+        return;
+      }
+      if (Date.now() - started > 11 * 60 * 1000) {
+        setTask(row, { status: "error", text: "Quá thời gian chờ. Kiểm tra worker Celery." });
+        return;
+      }
+      const [pct, text] = TASK_STEPS[data.status] || [10, data.status];
+      setTask(row, { pct, text });
+    }
+  }
 
-                if (type === 'cv') {
-                    selectedCV = { id: item.id, name: displayName };
-                    document.getElementById('selected-cv-name').innerText = displayName;
-                } else {
-                    selectedJD = { id: item.id, name: displayName };
-                    document.getElementById('selected-jd-name').innerText = displayName;
-                }
-
-                checkSelection();
-            });
-
-            // Edit logic
-            div.querySelector('.btn-edit-doc').addEventListener('click', (e) => {
-                e.stopPropagation();
-                openEditModal(item.id, type);
-            });
-
-            // Delete logic
-            div.querySelector('.btn-delete-doc').addEventListener('click', async (e) => {
-                e.stopPropagation();
-                if (confirm(`Bạn có chắc chắn muốn xóa ${type.toUpperCase()} này không?`)) {
-                    try {
-                        const res = await fetch(`/api/v1/documents/${type}s/${item.id}`, { method: 'DELETE' });
-                        if (res.ok) {
-                            if (selectedCV && selectedCV.id === item.id) {
-                                selectedCV = null;
-                                document.getElementById('selected-cv-name').innerText = '-';
-                            }
-                            if (selectedJD && selectedJD.id === item.id) {
-                                selectedJD = null;
-                                document.getElementById('selected-jd-name').innerText = '-';
-                            }
-                            checkSelection();
-                            loadDatabase();
-                        } else {
-                            const data = await res.json();
-                            alert(`Lỗi khi xóa: ${data.detail}`);
-                        }
-                    } catch (err) {
-                        alert(`Lỗi mạng: ${err.message}`);
-                    }
-                }
-            });
-
-            container.appendChild(div);
-        });
-    };
-
-    const checkSelection = () => {
-        const actionPanel = document.getElementById('action-panel');
-        if (selectedCV && selectedJD) {
-            actionPanel.classList.remove('hidden');
-        } else {
-            actionPanel.classList.add('hidden');
-        }
-    };
-
-    // Initialize stats on load
-    const updateStats = async () => {
-        try {
-            const [cvRes, jdRes] = await Promise.all([
-                fetch('/api/v1/documents/cvs'),
-                fetch('/api/v1/documents/jds')
-            ]);
-            const cvData = await cvRes.json();
-            const jdData = await jdRes.json();
-            document.getElementById('total-cvs').innerText = cvData.data.length;
-            document.getElementById('total-jds').innerText = jdData.data.length;
-        } catch (e) { }
-    };
-    updateStats();
-
-
-    // ── Evaluate & Interview Actions ──
-    const evalModal = document.getElementById('eval-modal');
-    const closeEvalModal = document.getElementById('close-eval-modal');
-
-    closeEvalModal.onclick = () => evalModal.classList.remove('show');
-
-    document.getElementById('btn-evaluate').addEventListener('click', async () => {
-        if (!selectedCV || !selectedJD) return;
-
-        evalModal.classList.add('show');
-        document.getElementById('eval-loading').classList.remove('hidden');
-        document.getElementById('eval-result').classList.add('hidden');
-
-        try {
-            const res = await fetch('/api/v1/evaluation/evaluate', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ cv_id: selectedCV.id, jd_id: selectedJD.id })
-            });
-
-            const data = await res.json();
-
-            document.getElementById('eval-loading').classList.add('hidden');
-            const resultDiv = document.getElementById('eval-result');
-            resultDiv.classList.remove('hidden');
-
-            if (res.ok && data.status === 'success') {
-                const report = data.data;
-                resultDiv.innerHTML = `
-                    <div class="score-box">
-                        <h3>Match Score</h3>
-                        <h1>${report.match_score}/100</h1>
-                        <p style="color: var(--success); font-weight: bold;">Fit Level: ${report.fit_level}</p>
-                    </div>
-                    
-                    <div class="eval-section">
-                        <h4>Candidate Overview</h4>
-                        <p><strong>Candidate Name:</strong> ${selectedCV.name}</p>
-                        <p><strong>Applying For:</strong> ${selectedJD.name}</p>
-                        <p style="margin-top: 12px"><strong>Overall Impression:</strong> ${report.overall_impression}</p>
-                    </div>
-                    
-                    <div class="eval-section">
-                        <h4>Skills Breakdown</h4>
-                        <p><strong><i class="fa-solid fa-check" style="color:var(--success)"></i> Matched:</strong> ${report.matched_skills.join(", ") || "None"}</p>
-                        <p><strong><i class="fa-solid fa-xmark" style="color:var(--danger)"></i> Missing:</strong> ${report.missing_skills.join(", ") || "None"}</p>
-                        <p><strong><i class="fa-solid fa-triangle-exclamation" style="color:var(--warning)"></i> Missing Must-Haves:</strong> ${report.missing_must_have_skills.join(", ") || "None"}</p>
-                    </div>
-                    
-                    <div class="eval-section">
-                        <h4>Strengths & Improvement Suggestions</h4>
-                        <p><strong>Strengths:</strong></p>
-                        <ul style="margin-left: 20px; margin-top: 5px; margin-bottom: 15px; color: var(--text-muted)">
-                            ${report.strengths.map(s => `<li><i class="fa-solid fa-star" style="color:var(--warning)"></i> ${s}</li>`).join('')}
-                        </ul>
-                        
-                        <p><strong>Suggestions:</strong></p>
-                        <ul style="margin-left: 20px; margin-top: 5px; color: var(--text-muted)">
-                            ${report.improvement_suggestions.map(s => `<li><strong>${s.area}:</strong> ${s.suggestion}</li>`).join('')}
-                        </ul>
-                    </div>
-                `;
-            } else {
-                resultDiv.innerHTML = `<div class="eval-section"><h4 style="color:var(--danger)">Error</h4><p>${data.detail || 'Unknown error occurred'}</p></div>`;
-            }
-
-        } catch (e) {
-            document.getElementById('eval-loading').classList.add('hidden');
-            document.getElementById('eval-result').classList.remove('hidden');
-            document.getElementById('eval-result').innerHTML = `<p style="color:var(--danger)">Network error: ${e.message}</p>`;
-        }
+  function initDropzones() {
+    $$(".dropzone").forEach((zone) => {
+      const type = zone.dataset.type;
+      const input = zone.querySelector("input");
+      input.addEventListener("change", () => {
+        Array.from(input.files).forEach((f) => uploadFile(f, type));
+        input.value = "";
+      });
+      ["dragenter", "dragover"].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add("dragover"); }));
+      ["dragleave", "drop"].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove("dragover"); }));
+      zone.addEventListener("drop", (e) => Array.from(e.dataTransfer.files).forEach((f) => uploadFile(f, type)));
     });
+  }
 
-    document.getElementById('btn-interview').addEventListener('click', async () => {
-        if (!selectedCV || !selectedJD) return;
+  function syncLibTabs() {
+    $$("[data-lib]").forEach((t) => t.classList.toggle("active", t.dataset.lib === state.libTab));
+  }
 
-        // Start interview logic
-        const btn = document.getElementById('btn-interview');
-        const originalText = btn.innerHTML;
-        btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Starting...`;
-        btn.disabled = true;
-
-        try {
-            const res = await fetch('/api/v1/interview/start_by_id', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ cv_id: selectedCV.id, jd_id: selectedJD.id })
-            });
-            const data = await res.json();
-
-            if (res.ok) {
-                // Store thread_id in sessionStorage and redirect to interview UI
-                sessionStorage.setItem('interview_thread_id', data.thread_id);
-                // Also pass the first question
-                sessionStorage.setItem('first_question', data.question);
-
-                window.location.href = '/static/interview_test.html';
-            } else {
-                alert(`Error starting interview: ${data.detail}`);
-                btn.innerHTML = originalText;
-                btn.disabled = false;
-            }
-        } catch (e) {
-            alert(`Error: ${e.message}`);
-            btn.innerHTML = originalText;
-            btn.disabled = false;
-        }
+  // ── Delete ────────────────────────────────────────────────────────────
+  async function deleteDoc(type, id) {
+    const list = type === "cv" ? state.cvs : state.jds;
+    const item = list.find((d) => d.id === id);
+    const ok = await confirmDialog({
+      title: `Xóa ${TYPE_LABEL[type]} này?`,
+      message: `“${item ? docName(type, item) : id}” sẽ bị xóa vĩnh viễn và không thể khôi phục.`,
+      confirmText: "Xóa",
     });
+    if (!ok) return;
+    try {
+      await api(`/documents/${type}s/${encodeURIComponent(id)}`, { method: "DELETE" });
+      toast("Đã xóa", item ? docName(type, item) : "", "success");
+      await loadDocuments();
+    } catch (err) {
+      toast("Không xóa được", err.message, "error");
+    }
+  }
 
-    // ── Document Editing Logic ──
-    const docEditModal = document.getElementById('doc-edit-modal');
-    const closeDocEditModal = document.getElementById('close-doc-edit-modal');
-    const docEditLoading = document.getElementById('doc-edit-loading');
-    const docEditFormContainer = document.getElementById('doc-edit-form-container');
-    const btnSaveDoc = document.getElementById('btn-save-doc');
+  // ── Document drawer: viewer ───────────────────────────────────────────
+  const CATEGORY = { language: "Ngôn ngữ lập trình", framework: "Framework", tool: "Công cụ", platform: "Nền tảng", database: "Cơ sở dữ liệu", other: "Khác" };
+  const CATEGORY_CHIP = { language: "chip-primary", framework: "chip-violet", tool: "chip-info", platform: "chip-success", database: "chip-warning", other: "" };
+  const LEVEL = { beginner: "Cơ bản", intermediate: "Trung bình", advanced: "Nâng cao", expert: "Chuyên gia" };
+  const DEGREE = { high_school: "THPT", associate: "Cao đẳng", bachelor: "Cử nhân / Kỹ sư", master: "Thạc sĩ", phd: "Tiến sĩ", none: "Không yêu cầu" };
 
-    let currentEditingDocId = null;
-    let currentEditingDocType = null;
-    let currentEditingData = null;
+  const section = (title, body) => (body ? `<div class="doc-section"><div class="doc-section-title">${esc(title)}</div>${body}</div>` : "");
+  const chips = (items, cls = "") => (items?.length ? `<div class="chips">${items.map((t) => `<span class="chip ${cls}">${esc(t)}</span>`).join("")}</div>` : "");
+  const metaItem = (ic, html) => (html ? `<span>${icon(ic)}${html}</span>` : "");
+  const period = (a, b) => [a, b].filter(Boolean).map(esc).join(" – ");
 
-    closeDocEditModal.onclick = () => docEditModal.classList.remove('show');
+  function renderCV(d) {
+    const ci = d.candidate_info || {};
+    const name = ci.full_name || "Ứng viên";
+    const loc = ci.location ? [ci.location.city, ci.location.country].filter(Boolean).join(", ") : "";
+    const skills = d.skills || {};
 
-    const openEditModal = async (id, type) => {
-        currentEditingDocId = id;
-        currentEditingDocType = type;
+    const groups = {};
+    (skills.technical_skills || []).forEach((s) => (groups[s.category || "other"] ||= []).push(s));
+    const skillHtml = Object.entries(groups).map(([cat, list]) =>
+      `<div class="skill-group"><div class="skill-group-label">${esc(CATEGORY[cat] || cat)}</div><div class="chips">${list.map((s) =>
+        `<span class="chip ${CATEGORY_CHIP[cat] || ""}">${esc(s.name)}${s.proficiency ? ` <span class="subtle">· ${esc(LEVEL[s.proficiency] || s.proficiency)}</span>` : ""}</span>`).join("")}</div></div>`).join("")
+      + (skills.soft_skills?.length ? `<div class="skill-group"><div class="skill-group-label">Kỹ năng mềm</div>${chips(skills.soft_skills)}</div>` : "");
 
-        docEditModal.classList.add('show');
-        docEditLoading.classList.remove('hidden');
-        docEditFormContainer.classList.add('hidden');
-        docEditFormContainer.innerHTML = '';
-        document.getElementById('doc-edit-title').innerText = `${type.toUpperCase()} Details`;
+    const work = (d.work_experience || []).map((w) => {
+      const bullets = (w.achievements?.length ? w.achievements : w.responsibilities || []).slice(0, 4);
+      return `<div class="tl-item">
+        <div class="tl-head"><span class="tl-title">${esc(w.job_title)}</span><span class="tl-period">${period(w.start_date, w.end_date)}</span></div>
+        <div class="tl-sub">${esc(w.company)}${w.location ? ` · ${esc(w.location)}` : ""}</div>
+        ${bullets.length ? `<ul class="tl-list">${bullets.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>` : ""}
+        ${chips((w.technologies_used || []).slice(0, 10))}
+      </div>`;
+    }).join("");
 
-        try {
-            const res = await fetch(`/api/v1/documents/${type}s/${id}`);
-            const data = await res.json();
+    const edu = (d.education || []).map((e) =>
+      `<div class="tl-item"><div class="tl-head"><span class="tl-title">${esc(e.degree || "Bằng cấp")}</span><span class="tl-period">${period(e.start_date, e.end_date)}</span></div>
+       <div class="tl-sub">${esc(e.institution)}${e.major ? ` · ${esc(e.major)}` : ""}</div>${e.gpa ? `<div class="muted" style="font-size:12.5px;margin-top:2px">GPA: ${esc(e.gpa)}</div>` : ""}</div>`).join("");
 
-            if (res.ok) {
-                currentEditingData = data.data;
+    const projects = (d.projects || []).map((p) =>
+      `<div class="tl-item"><div class="tl-head"><span class="tl-title">${esc(p.name)}</span>${p.role ? `<span class="tl-period">${esc(p.role)}</span>` : ""}</div>
+       ${p.description ? `<p class="doc-text" style="margin-top:4px">${esc(p.description)}</p>` : ""}${chips(p.technologies)}</div>`).join("");
 
-                // Tabs: View | Edit
-                const tabs = document.createElement('div');
-                tabs.className = 'dv-tabs';
-                tabs.innerHTML = `
-                    <button class="dv-tab active" id="tab-view">👁 Xem</button>
-                    <button class="dv-tab" id="tab-edit">✏️ Chỉnh sửa</button>
-                `;
+    return `
+      <div class="doc-profile">
+        <div class="avatar avatar-lg">${esc(initials(name))}</div>
+        <div style="min-width:0">
+          <h2>${esc(name)}</h2>
+          ${d.summary?.professional_title ? `<div class="subtitle">${esc(d.summary.professional_title)}</div>` : ""}
+          <div class="doc-meta">
+            ${metaItem("mail", ci.email ? esc(ci.email) : "")}
+            ${metaItem("phone", ci.phone ? esc(ci.phone) : "")}
+            ${metaItem("pin", loc ? esc(loc) : "")}
+            ${metaItem("link", ci.linkedin_url ? `<a href="${safeUrl(ci.linkedin_url)}" target="_blank" rel="noopener">LinkedIn</a>` : "")}
+            ${metaItem("globe", ci.portfolio_url ? `<a href="${safeUrl(ci.portfolio_url)}" target="_blank" rel="noopener">Portfolio</a>` : "")}
+          </div>
+        </div>
+      </div>
+      ${section("Tóm tắt", d.summary?.career_summary ? `<p class="doc-text">${esc(d.summary.career_summary)}</p>` : "")}
+      ${section("Kỹ năng", skillHtml)}
+      ${section("Kinh nghiệm làm việc", work ? `<div class="timeline">${work}</div>` : "")}
+      ${section("Học vấn", edu ? `<div class="timeline">${edu}</div>` : "")}
+      ${section("Dự án", projects ? `<div class="timeline">${projects}</div>` : "")}
+      ${section("Chứng chỉ", chips((d.certifications || []).map((c) => c.name + (c.issuer ? ` · ${c.issuer}` : "")), "chip-warning"))}
+      ${section("Ngoại ngữ", chips((d.languages || []).map((l) => l.language + (l.proficiency ? ` · ${l.proficiency}` : ""))))}
+    `;
+  }
 
-                const viewPane = document.createElement('div');
-                viewPane.id = 'pane-view';
-                const editPane = document.createElement('div');
-                editPane.id = 'pane-edit';
-                editPane.classList.add('hidden');
+  function renderJD(d) {
+    const ji = d.job_info || {};
+    const sk = d.skills || {};
+    const loc = ji.location ? [ji.location.city, ji.location.country].filter(Boolean).join(", ") : "";
+    const req = sk.required_technical_skills || [];
+    const skillLine = (s) => s.name + (s.min_years ? ` · ${s.min_years}+ năm` : "");
+    const must = req.filter((s) => s.weight === "must_have").map(skillLine);
+    const imp = req.filter((s) => s.weight !== "must_have").map(skillLine);
+    const nice = (sk.preferred_technical_skills || []).map(skillLine);
+    const er = d.education_requirements;
+    const sr = d.compensation?.salary_range;
+    const salary = sr && (sr.min || sr.max)
+      ? `${[sr.min, sr.max].filter(Boolean).map((v) => Number(v).toLocaleString("vi-VN")).join(" – ")} ${sr.currency || ""}` : "";
 
-                // Render beautiful viewer
-                if (type === 'cv') renderCVView(currentEditingData, viewPane);
-                else renderJDView(currentEditingData, viewPane);
+    const skillGroups = [
+      must.length && `<div class="skill-group"><div class="skill-group-label">Bắt buộc</div>${chips(must, "chip-danger")}</div>`,
+      imp.length && `<div class="skill-group"><div class="skill-group-label">Quan trọng</div>${chips(imp, "chip-primary")}</div>`,
+      nice.length && `<div class="skill-group"><div class="skill-group-label">Ưu tiên (điểm cộng)</div>${chips(nice, "chip-success")}</div>`,
+      sk.required_soft_skills?.length && `<div class="skill-group"><div class="skill-group-label">Kỹ năng mềm</div>${chips(sk.required_soft_skills)}</div>`,
+    ].filter(Boolean).join("");
 
-                // Render edit form
-                renderForm(currentEditingData, editPane, []);
+    const list = (items) => (items?.length ? `<ul class="tl-list" style="margin-top:0">${items.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "");
 
-                // Tab switching
-                docEditFormContainer.innerHTML = '';
-                docEditFormContainer.appendChild(tabs);
-                docEditFormContainer.appendChild(viewPane);
-                docEditFormContainer.appendChild(editPane);
+    return `
+      <div class="doc-profile">
+        <div class="avatar avatar-lg avatar-jd">${icon("briefcase", "icon-lg")}</div>
+        <div style="min-width:0">
+          <h2>${esc(ji.job_title || "Vị trí tuyển dụng")}</h2>
+          ${ji.company_name || ji.department ? `<div class="subtitle">${esc([ji.company_name, ji.department].filter(Boolean).join(" · "))}</div>` : ""}
+          <div class="doc-meta">
+            ${metaItem("pin", loc ? esc(loc) : "")}
+            ${metaItem("clock", ji.employment_type ? esc(ji.employment_type) : "")}
+            ${metaItem("trending", ji.seniority_level ? esc(ji.seniority_level) : "")}
+            ${metaItem("briefcase", d.experience_requirements?.min_years_experience_total ? `${esc(d.experience_requirements.min_years_experience_total)}+ năm kinh nghiệm` : "")}
+          </div>
+        </div>
+      </div>
+      ${section("Mô tả vị trí", d.summary?.role_summary ? `<p class="doc-text">${esc(d.summary.role_summary)}</p>` : "")}
+      ${section("Yêu cầu kỹ năng", skillGroups)}
+      ${section("Trách nhiệm công việc", list(d.responsibilities))}
+      ${section("Học vấn", er && (er.min_degree_level || er.preferred_majors?.length) ? `<div class="info-grid">
+          <div class="info-cell"><label>Bằng cấp tối thiểu</label><span>${esc(DEGREE[er.min_degree_level] || er.min_degree_level || "—")}</span></div>
+          <div class="info-cell"><label>Mức độ</label><span>${er.required ? "Bắt buộc" : "Ưu tiên"}</span></div>
+          ${er.preferred_majors?.length ? `<div class="info-cell" style="grid-column:1/-1"><label>Chuyên ngành ưu tiên</label>${chips(er.preferred_majors)}</div>` : ""}
+        </div>` : "")}
+      ${section("Điều kiện bắt buộc khác", list(d.qualifications?.must_have))}
+      ${section("Điều kiện ưu tiên", list(d.qualifications?.nice_to_have))}
+      ${section("Lương & phúc lợi", salary || d.compensation?.benefits?.length
+        ? `${salary ? `<div style="margin-bottom:10px"><span class="badge badge-success" style="height:26px;font-size:13px">${esc(salary)}</span></div>` : ""}${chips(d.compensation?.benefits)}` : "")}
+    `;
+  }
 
-                tabs.querySelector('#tab-view').onclick = () => {
-                    tabs.querySelectorAll('.dv-tab').forEach(t => t.classList.remove('active'));
-                    tabs.querySelector('#tab-view').classList.add('active');
-                    viewPane.classList.remove('hidden');
-                    editPane.classList.add('hidden');
-                    btnSaveDoc.classList.add('hidden');
-                };
-                tabs.querySelector('#tab-edit').onclick = () => {
-                    tabs.querySelectorAll('.dv-tab').forEach(t => t.classList.remove('active'));
-                    tabs.querySelector('#tab-edit').classList.add('active');
-                    viewPane.classList.add('hidden');
-                    editPane.classList.remove('hidden');
-                    btnSaveDoc.classList.remove('hidden');
-                };
+  // ── Document drawer: editor ───────────────────────────────────────────
+  const HIDDEN_FIELDS = new Set(["_id", "id", "task_id", "original_file_path", "created_at"]);
+  const LABELS = {
+    candidate_info: "Thông tin ứng viên", full_name: "Họ và tên", email: "Email", phone: "Số điện thoại", location: "Địa điểm",
+    city: "Thành phố", country: "Quốc gia", linkedin_url: "LinkedIn", portfolio_url: "Portfolio", summary: "Tóm tắt",
+    professional_title: "Chức danh", career_summary: "Tóm tắt sự nghiệp", work_experience: "Kinh nghiệm làm việc",
+    company: "Công ty", job_title: "Chức danh", start_date: "Bắt đầu", end_date: "Kết thúc", employment_type: "Hình thức",
+    responsibilities: "Trách nhiệm", achievements: "Thành tựu", technologies_used: "Công nghệ", education: "Học vấn",
+    institution: "Trường", degree: "Bằng cấp", major: "Chuyên ngành", gpa: "GPA", skills: "Kỹ năng",
+    technical_skills: "Kỹ năng kỹ thuật", soft_skills: "Kỹ năng mềm", name: "Tên", category: "Phân loại",
+    proficiency: "Mức độ", certifications: "Chứng chỉ", issuer: "Đơn vị cấp", issue_date: "Ngày cấp", expiry_date: "Ngày hết hạn",
+    languages: "Ngoại ngữ", language: "Ngôn ngữ", projects: "Dự án", description: "Mô tả", technologies: "Công nghệ",
+    role: "Vai trò", url: "Đường dẫn", job_info: "Thông tin công việc", department: "Phòng ban", company_name: "Tên công ty",
+    seniority_level: "Cấp bậc", remote_option: "Làm từ xa", role_summary: "Tóm tắt vị trí",
+    experience_requirements: "Yêu cầu kinh nghiệm", min_years_experience_total: "Số năm KN tối thiểu",
+    min_years_experience_relevant: "Số năm KN liên quan", required_industry_background: "Ngành nghề yêu cầu",
+    management_experience_required: "Yêu cầu quản lý", education_requirements: "Yêu cầu học vấn",
+    min_degree_level: "Bằng cấp tối thiểu", preferred_majors: "Chuyên ngành ưu tiên", required: "Bắt buộc",
+    required_technical_skills: "Kỹ năng bắt buộc / quan trọng", preferred_technical_skills: "Kỹ năng ưu tiên",
+    required_soft_skills: "Kỹ năng mềm yêu cầu", min_proficiency: "Mức độ tối thiểu", min_years: "Số năm tối thiểu",
+    weight: "Mức độ quan trọng", certifications_required: "Chứng chỉ yêu cầu", languages_required: "Ngoại ngữ yêu cầu",
+    qualifications: "Điều kiện khác", must_have: "Bắt buộc", nice_to_have: "Ưu tiên", compensation: "Lương & phúc lợi",
+    salary_range: "Khoảng lương", min: "Tối thiểu", max: "Tối đa", currency: "Tiền tệ", benefits: "Phúc lợi",
+  };
+  const label = (key) => LABELS[key] || String(key).replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
-                // Hide save button by default (view mode)
-                btnSaveDoc.classList.add('hidden');
+  function setByPath(obj, path, value) {
+    let target = obj;
+    for (let i = 0; i < path.length - 1; i++) target = target[path[i]];
+    target[path[path.length - 1]] = value;
+  }
 
-                docEditLoading.classList.add('hidden');
-                docEditFormContainer.classList.remove('hidden');
-            } else {
-                alert(`Error loading data: ${data.detail}`);
-                docEditModal.classList.remove('show');
-            }
-        } catch (e) {
-            alert(`Network error: ${e.message}`);
-            docEditModal.classList.remove('show');
-        }
-    };
+  function fieldInput(value, path) {
+    const p = esc(JSON.stringify(path));
+    if (typeof value === "boolean") {
+      return `<select class="select" data-path="${p}" data-kind="bool"><option value="true" ${value ? "selected" : ""}>Có</option><option value="false" ${value ? "" : "selected"}>Không</option></select>`;
+    }
+    if (typeof value === "number") return `<input class="input" type="number" step="any" data-path="${p}" data-kind="number" value="${esc(value)}">`;
+    const kind = value === null ? "nullable" : "string";
+    const text = value ?? "";
+    return String(text).length > 90
+      ? `<textarea class="textarea" rows="3" data-path="${p}" data-kind="${kind}">${esc(text)}</textarea>`
+      : `<input class="input" data-path="${p}" data-kind="${kind}" value="${esc(text)}">`;
+  }
 
-    // ── Beautiful CV viewer ──────────────────────────────────────────────
-    const renderCVView = (d, container) => {
-        const ci = d.candidate_info || {};
-        const skills = d.skills || {};
-        const name = ci.full_name || 'Ứng viên';
-        const initials = name.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
-        const title = d.summary?.professional_title || '';
+  function fieldsFor(obj, path) {
+    return Object.keys(obj).filter((k) => !HIDDEN_FIELDS.has(k)).map((key) => {
+      const value = obj[key];
+      const p = [...path, key];
+      if (Array.isArray(value)) return `<div class="field"><span class="field-label">${esc(label(key))}</span>${arrayEditor(value, p)}</div>`;
+      if (value && typeof value === "object") return `<div class="field"><span class="field-label">${esc(label(key))}</span><div class="form-nested">${fieldsFor(value, p)}</div></div>`;
+      return `<label class="field"><span class="field-label">${esc(label(key))}</span>${fieldInput(value, p)}</label>`;
+    }).join("");
+  }
 
-        const metaChips = [];
-        if (ci.email) metaChips.push(`<span class="dv-meta-chip">✉️ ${ci.email}</span>`);
-        if (ci.phone) metaChips.push(`<span class="dv-meta-chip">📞 ${ci.phone}</span>`);
-        if (ci.location?.city) metaChips.push(`<span class="dv-meta-chip">📍 ${ci.location.city}${ci.location.country ? ', ' + ci.location.country : ''}</span>`);
-        if (ci.linkedin_url) metaChips.push(`<span class="dv-meta-chip">🔗 <a href="${ci.linkedin_url}" target="_blank">LinkedIn</a></span>`);
-        if (ci.portfolio_url) metaChips.push(`<span class="dv-meta-chip">🌐 <a href="${ci.portfolio_url}" target="_blank">Portfolio</a></span>`);
+  function arrayEditor(arr, path) {
+    const p = esc(JSON.stringify(path));
+    const items = arr.map((item, i) => {
+      const ip = [...path, i];
+      const body = item && typeof item === "object" ? fieldsFor(item, ip) : fieldInput(item, ip);
+      return `<div class="array-item"><div class="array-item-head"><span>#${i + 1}</span>
+        <button type="button" class="btn btn-ghost btn-icon btn-sm" data-arr-remove="${p}" data-index="${i}" title="Xóa mục">${icon("trash", "icon-sm")}</button></div>${body}</div>`;
+    }).join("");
+    return `<div class="stack" style="gap:8px">${items}<button type="button" class="btn btn-secondary btn-sm" data-arr-add="${p}" style="align-self:flex-start">${icon("plus", "icon-sm")}Thêm mục</button></div>`;
+  }
 
-        let html = `<div class="doc-viewer">
-        <div class="dv-profile">
-            <div class="dv-avatar">${initials}</div>
-            <div class="dv-profile-info">
-                <h2>${name}</h2>
-                ${title ? `<div class="dv-subtitle">${title}</div>` : ''}
-                ${d.total_yoe ? `<span class="dv-yoe-badge">⏱ ${d.total_yoe} năm kinh nghiệm</span>` : ''}
-                <div class="dv-profile-meta">${metaChips.join('')}</div>
+  function renderEditor() {
+    const draft = state.drawer.draft;
+    const sections = Object.keys(draft).filter((k) => !HIDDEN_FIELDS.has(k)).map((key, idx) => {
+      const value = draft[key];
+      let body;
+      if (Array.isArray(value)) body = arrayEditor(value, [key]);
+      else if (value && typeof value === "object") body = fieldsFor(value, [key]);
+      else body = `<label class="field">${fieldInput(value, [key])}</label>`;
+      return `<details class="form-section" ${idx < 2 ? "open" : ""}><summary>${icon("chevronRight", "icon-sm")}${esc(label(key))}</summary><div class="form-section-body">${body}</div></details>`;
+    }).join("");
+    $("#drawer-body").innerHTML = `<div class="callout callout-info" style="margin-bottom:16px">${icon("info", "icon-sm")}<span>Dữ liệu sẽ được kiểm tra theo schema trước khi lưu.</span></div>${sections}`;
+  }
+
+  function onEditorInput(e) {
+    const el = e.target.closest("[data-path]");
+    if (!el) return;
+    const path = JSON.parse(el.dataset.path);
+    let v = el.value;
+    if (el.dataset.kind === "number") v = v === "" ? null : Number(v);
+    else if (el.dataset.kind === "bool") v = v === "true";
+    else if (el.dataset.kind === "nullable" && v === "") v = null;
+    setByPath(state.drawer.draft, path, v);
+  }
+
+  function onEditorClick(e) {
+    const add = e.target.closest("[data-arr-add]");
+    const remove = e.target.closest("[data-arr-remove]");
+    if (!add && !remove) return;
+    const open = $$("details.form-section", $("#drawer-body")).map((d) => d.open);
+    if (add) {
+      const path = JSON.parse(add.dataset.arrAdd);
+      const arr = path.reduce((o, k) => o[k], state.drawer.draft);
+      const tpl = arr[0];
+      arr.push(tpl && typeof tpl === "object" ? Object.fromEntries(Object.keys(tpl).map((k) => [k, Array.isArray(tpl[k]) ? [] : null])) : "");
+    } else {
+      const path = JSON.parse(remove.dataset.arrRemove);
+      path.reduce((o, k) => o[k], state.drawer.draft).splice(Number(remove.dataset.index), 1);
+    }
+    renderEditor();
+    $$("details.form-section", $("#drawer-body")).forEach((d, i) => (d.open = open[i] ?? d.open));
+  }
+
+  // ── Drawer control ────────────────────────────────────────────────────
+  function setDrawerTab(tab) {
+    $$("[data-drawer-tab].tab").forEach((t) => t.classList.toggle("active", t.dataset.drawerTab === tab));
+    $("#drawer-footer").classList.toggle("hidden", tab !== "edit");
+    const { type, doc } = state.drawer;
+    if (!doc) return;
+    if (tab === "edit") {
+      state.drawer.draft = structuredClone(doc);
+      renderEditor();
+    } else {
+      $("#drawer-body").innerHTML = `<div class="doc-viewer">${type === "cv" ? renderCV(doc) : renderJD(doc)}</div>`;
+    }
+    $("#drawer-body").scrollTop = 0;
+  }
+
+  async function openDrawer(type, id, tab = "view") {
+    state.drawer = { type, id, doc: null, draft: null };
+    $("#drawer-overlay").classList.add("open");
+    $("#drawer").classList.add("open");
+    $("#drawer").setAttribute("aria-hidden", "false");
+    $("#drawer-footer").classList.add("hidden");
+    $("#drawer-body").innerHTML = `<div class="stack"><div class="row" style="gap:14px"><div class="skeleton" style="width:56px;height:56px;border-radius:14px"></div><div style="flex:1"><div class="skeleton" style="height:16px;width:50%"></div><div class="skeleton" style="height:12px;width:30%;margin-top:8px"></div></div></div><div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:180px"></div></div>`;
+    try {
+      const { data } = await api(`/documents/${type}s/${encodeURIComponent(id)}`);
+      state.drawer.doc = data;
+      setDrawerTab(tab);
+    } catch (err) {
+      $("#drawer-body").innerHTML = `<div class="callout callout-danger">${icon("alert", "icon-sm")}<span>${esc(err.message)}</span></div>`;
+    }
+  }
+
+  function closeDrawer() {
+    $("#drawer-overlay").classList.remove("open");
+    $("#drawer").classList.remove("open");
+    $("#drawer").setAttribute("aria-hidden", "true");
+  }
+
+  async function saveDrawer() {
+    const { type, id, draft } = state.drawer;
+    const btn = $("#drawer-save");
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span>Đang lưu…`;
+    try {
+      await api(`/documents/${type}s/${encodeURIComponent(id)}`, { method: "PUT", body: draft });
+      state.drawer.doc = structuredClone(draft);
+      toast("Đã lưu thay đổi", "", "success");
+      setDrawerTab("view");
+      await loadDocuments();
+      const list = type === "cv" ? state.cvs : state.jds;
+      if (state.selected[type]?.id === id) {
+        const item = list.find((d) => d.id === id);
+        if (item) state.selected[type].name = docName(type, item);
+        renderSelection();
+      }
+    } catch (err) {
+      toast("Không lưu được", err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = `${icon("save")}Lưu thay đổi`;
+    }
+  }
+
+  // ── Evaluation ────────────────────────────────────────────────────────
+  const EVAL_STEPS = [
+    { label: "Kiểm tra dữ liệu đầu vào", nodes: ["check_extraction"] },
+    { label: "Chấm điểm kỹ năng, kinh nghiệm, học vấn", nodes: ["score_skills", "score_experience", "score_education"] },
+    { label: "AI viết nhận xét và gợi ý cải thiện", nodes: ["generate_feedback"] },
+    { label: "Tổng hợp báo cáo", nodes: ["aggregate_score", "build_output"] },
+  ];
+
+  const scoreColor = (s) => (s >= 80 ? "var(--success)" : s >= 60 ? "var(--primary)" : s >= 40 ? "var(--warning)" : "var(--danger)");
+
+  function renderEvalProgress(active) {
+    $("#eval-output").innerHTML = `<div class="card"><div class="card-header"><div><h3>Đang đánh giá…</h3><p>${esc(state.selected.cv.name)} · ${esc(state.selected.jd.name)}</p></div></div>
+      <div class="card-body"><div class="progress-steps">${EVAL_STEPS.map((s, i) => {
+        const st = i < active ? "done" : i === active ? "active" : "";
+        const ic = i < active ? icon("checkCircle") : i === active ? '<span class="spinner"></span>' : icon("circle");
+        return `<div class="progress-step ${st}"><span class="state">${ic}</span>${esc(s.label)}</div>`;
+      }).join("")}</div></div></div>`;
+  }
+
+  function ring(score) {
+    const r = 56, c = 2 * Math.PI * r;
+    return `<div class="ring"><svg width="132" height="132" viewBox="0 0 132 132">
+      <circle class="ring-track" cx="66" cy="66" r="${r}" fill="none" stroke-width="11"/>
+      <circle class="ring-value" cx="66" cy="66" r="${r}" fill="none" stroke-width="11" stroke-linecap="round"
+        stroke="${scoreColor(score)}" stroke-dasharray="${c}" stroke-dashoffset="${c}" data-offset="${c * (1 - score / 100)}"/>
+      </svg><div class="ring-label"><strong>${Math.round(score)}</strong><span>/ 100</span></div></div>`;
+  }
+
+  function renderEvalReport(report) {
+    const b = report.breakdown || {};
+    const bars = [
+      ["Kỹ năng", b.skill_score], ["Kinh nghiệm", b.experience_score], ["Học vấn", b.education_score], ["Đánh giá định tính", b.qualitative_score],
+    ].map(([name, v = 0]) => `<div class="bar-row"><span class="label">${name}</span><div class="bar"><span style="width:0;background:${scoreColor(v)}" data-width="${v}%"></span></div><span class="value">${Math.round(v)}</span></div>`).join("");
+
+    const mustMissing = new Set(report.missing_must_have_skills || []);
+    const otherMissing = (report.missing_skills || []).filter((s) => !mustMissing.has(s));
+    const skillBlock = (title, items, cls, ic) => items.length
+      ? `<div><div class="section-title">${icon(ic, "icon-sm")}${title} <span class="badge">${items.length}</span></div>${chips(items, cls)}</div>` : "";
+
+    $("#eval-output").innerHTML = `
+      <div class="stack">
+        <div class="card">
+          <div class="score-hero">
+            ${ring(report.match_score)}
+            <div style="flex:1;min-width:0">
+              <div class="row" style="margin-bottom:8px;flex-wrap:wrap">
+                <span class="badge" style="background:color-mix(in srgb, ${scoreColor(report.match_score)} 14%, transparent);color:${scoreColor(report.match_score)};height:26px;font-size:13px;text-transform:capitalize">${esc(report.fit_level)}</span>
+                <span class="muted" style="font-size:13px">${esc(state.selected.cv.name)} → ${esc(state.selected.jd.name)}</span>
+              </div>
+              <p class="doc-text" style="font-size:14px">${esc(report.overall_impression)}</p>
+              <div class="row" style="margin-top:14px">
+                <button class="btn btn-primary btn-sm" data-start-interview>${icon("chat", "icon-sm")}Phỏng vấn thử với cặp này</button>
+              </div>
             </div>
-        </div>`;
+          </div>
+        </div>
 
-        // Summary
-        if (d.summary?.career_summary) {
-            html += `<div class="dv-section">
-                <div class="dv-section-title">📝 Tóm Tắt</div>
-                <p style="font-size:13px;color:var(--text-muted);line-height:1.6">${d.summary.career_summary}</p>
-            </div>`;
-        }
+        <div class="grid grid-2">
+          <div class="card"><div class="card-header"><h3>Chi tiết điểm số</h3></div><div class="card-body bars">${bars}</div></div>
+          <div class="card"><div class="card-header"><h3>Phân tích kỹ năng</h3></div><div class="card-body stack">
+            ${skillBlock("Đã đáp ứng", report.matched_skills || [], "chip-success", "checkCircle")}
+            ${skillBlock("Thiếu kỹ năng bắt buộc", [...mustMissing], "chip-danger", "warning")}
+            ${skillBlock("Còn thiếu", otherMissing, "chip-warning", "alert")}
+            ${!(report.matched_skills?.length || report.missing_skills?.length) ? '<p class="muted">JD không liệt kê kỹ năng cụ thể.</p>' : ""}
+          </div></div>
+        </div>
 
-        // Skills grouped by category
-        if (skills.technical_skills?.length) {
-            const catMap = {};
-            const catLabel = { language: 'Ngôn ngữ', framework: 'Framework', tool: 'Công cụ', platform: 'Platform', database: 'Database', other: 'Khác' };
-            const catCls = { language: 'lang', framework: 'frame', tool: 'tool', platform: 'plat', database: 'db', other: 'other' };
-            skills.technical_skills.forEach(s => {
-                const cat = s.category || 'other';
-                if (!catMap[cat]) catMap[cat] = [];
-                catMap[cat].push(s);
-            });
-            html += `<div class="dv-section"><div class="dv-section-title">🛠 Kỹ Năng Kỹ Thuật</div>`;
-            Object.entries(catMap).forEach(([cat, items]) => {
-                html += `<div class="dv-skill-group">
-                    <div class="dv-skill-group-label">${catLabel[cat] || cat}</div>
-                    <div class="dv-tag-row">${items.map(s => {
-                    const lvl = s.proficiency ? ` <small style="opacity:.7">(${s.proficiency})</small>` : '';
-                    return `<span class="dv-tag dv-tag-${catCls[cat] || 'other'}">${s.name}${lvl}</span>`;
-                }).join('')}</div>
-                </div>`;
-            });
-            if (skills.soft_skills?.length) {
-                html += `<div class="dv-skill-group">
-                    <div class="dv-skill-group-label">Kỹ năng mềm</div>
-                    <div class="dv-tag-row">${skills.soft_skills.map(s => `<span class="dv-tag dv-tag-soft">${s}</span>`).join('')}</div>
-                </div>`;
-            }
-            html += `</div>`;
-        }
+        <div class="grid grid-2">
+          <div class="card"><div class="card-header"><h3>Điểm mạnh</h3></div><div class="card-body">
+            ${report.strengths?.length ? `<ul class="bullet-list">${report.strengths.map((s) => `<li><span style="color:var(--warning)">${icon("star", "icon-sm")}</span><span>${esc(s)}</span></li>`).join("")}</ul>` : '<p class="muted">Không có.</p>'}
+          </div></div>
+          <div class="card"><div class="card-header"><h3>Gợi ý cải thiện</h3></div><div class="card-body stack" style="gap:10px">
+            ${report.improvement_suggestions?.length ? report.improvement_suggestions.map((s) => `<div class="suggestion"><div class="suggestion-area">${esc(s.area)}</div><p>${esc(s.suggestion)}</p></div>`).join("") : '<p class="muted">Không có.</p>'}
+          </div></div>
+        </div>
+      </div>`;
 
-        // Work Experience Timeline
-        if (d.work_experience?.length) {
-            html += `<div class="dv-section"><div class="dv-section-title">💼 Kinh Nghiệm Làm Việc</div><div class="dv-timeline">`;
-            d.work_experience.forEach((w, i) => {
-                const period = [w.start_date, w.end_date].filter(Boolean).join(' → ');
-                const techs = (w.technologies_used || []).slice(0, 8);
-                const achievements = (w.achievements || []).slice(0, 3);
-                const responsibilities = achievements.length ? [] : (w.responsibilities || []).slice(0, 3);
-                const bullets = [...achievements, ...responsibilities];
-                html += `<div class="dv-timeline-item">
-                    <div class="dv-timeline-dot">${i + 1}</div>
-                    <div class="dv-timeline-body">
-                        <div class="dv-timeline-header">
-                            <span class="dv-timeline-title">${w.job_title}</span>
-                            ${period ? `<span class="dv-timeline-period">${period}</span>` : ''}
-                        </div>
-                        <div class="dv-timeline-company">🏢 ${w.company}${w.location ? ' · ' + w.location : ''}</div>
-                        ${bullets.length ? `<ul class="dv-timeline-list">${bullets.map(b => `<li>${b}</li>`).join('')}</ul>` : ''}
-                        ${techs.length ? `<div class="dv-tech-row dv-tag-row">${techs.map(t => `<span class="dv-tag dv-tag-tool" style="font-size:11px">${t}</span>`).join('')}</div>` : ''}
-                    </div>
-                </div>`;
-            });
-            html += `</div></div>`;
-        }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      $$(".ring-value[data-offset]").forEach((c) => (c.style.strokeDashoffset = c.dataset.offset));
+      $$(".bar > span[data-width]").forEach((s) => (s.style.width = s.dataset.width));
+    }));
+  }
 
-        // Education
-        if (d.education?.length) {
-            html += `<div class="dv-section"><div class="dv-section-title">🎓 Học Vấn</div><div class="dv-timeline">`;
-            d.education.forEach((e, i) => {
-                const period = [e.start_date, e.end_date].filter(Boolean).join(' → ');
-                html += `<div class="dv-timeline-item">
-                    <div class="dv-timeline-dot" style="background:rgba(139,92,246,0.2);border-color:#8b5cf6;color:#c4b5fd">${i + 1}</div>
-                    <div class="dv-timeline-body">
-                        <div class="dv-timeline-header">
-                            <span class="dv-timeline-title">${e.degree}</span>
-                            ${period ? `<span class="dv-timeline-period">${period}</span>` : ''}
-                        </div>
-                        <div class="dv-timeline-company" style="color:#c4b5fd">🏫 ${e.institution}${e.major ? ' · ' + e.major : ''}</div>
-                        ${e.gpa ? `<span style="font-size:12px;color:var(--text-muted)">GPA: ${e.gpa}</span>` : ''}
-                    </div>
-                </div>`;
-            });
-            html += `</div></div>`;
-        }
+  async function runEvaluation() {
+    const { cv, jd } = state.selected;
+    if (!cv || !jd) return;
+    const btn = $("#btn-evaluate");
+    btn.disabled = true;
+    let step = 0;
+    renderEvalProgress(step);
+    $("#eval-output").scrollIntoView({ behavior: "smooth", block: "start" });
 
-        // Certifications
-        if (d.certifications?.length) {
-            html += `<div class="dv-section"><div class="dv-section-title">🏆 Chứng Chỉ</div><div class="dv-tag-row">`;
-            d.certifications.forEach(c => {
-                html += `<span class="dv-tag dv-tag-imp">${c.name}${c.issuer ? ' · ' + c.issuer : ''}</span>`;
-            });
-            html += `</div></div>`;
-        }
+    let report = null;
+    let failure = null;
+    try {
+      await stream("/evaluation/evaluate/stream", { cv_id: cv.id, jd_id: jd.id }, (ev) => {
+        if (ev.type === "node_start") {
+          const idx = EVAL_STEPS.findIndex((s) => s.nodes.includes(ev.data.node));
+          if (idx > step) renderEvalProgress((step = idx));
+        } else if (ev.type === "done") report = ev.data.data;
+        else if (ev.type === "error") failure = ev.data.message;
+      });
+    } catch (err) {
+      failure = err.message;
+    }
+    btn.disabled = false;
 
-        // Languages
-        if (d.languages?.length) {
-            html += `<div class="dv-section"><div class="dv-section-title">🌏 Ngoại Ngữ</div><div class="dv-tag-row">`;
-            d.languages.forEach(l => {
-                html += `<span class="dv-tag dv-tag-soft">${l.language}${l.proficiency ? ' · ' + l.proficiency : ''}</span>`;
-            });
-            html += `</div></div>`;
-        }
+    if (report) renderEvalReport(report);
+    else {
+      $("#eval-output").innerHTML = `<div class="callout callout-danger">${icon("alert", "icon-sm")}<div><strong>Đánh giá thất bại.</strong> ${esc(failure || "Không nhận được kết quả.")}</div></div>`;
+    }
+  }
 
-        html += `</div>`;
-        container.innerHTML = html;
-    };
+  function startInterview() {
+    const { cv, jd } = state.selected;
+    if (!cv || !jd) return;
+    const params = new URLSearchParams({ cv: cv.id, jd: jd.id, cvName: cv.name, jdName: jd.name });
+    location.href = `/static/interview.html?${params}`;
+  }
 
-    // ── Beautiful JD viewer ──────────────────────────────────────────────
-    const renderJDView = (d, container) => {
-        const ji = d.job_info || {};
-        const skills = d.skills || {};
-        const initials = (ji.job_title || 'JD').slice(0, 2).toUpperCase();
+  // ── Events ────────────────────────────────────────────────────────────
+  function bindEvents() {
+    document.addEventListener("click", (e) => {
+      const t = e.target;
+      const nav = t.closest("[data-view]");
+      if (nav) return showView(nav.dataset.view);
+      const go = t.closest("[data-goto]");
+      if (go) return showView(go.dataset.goto);
 
-        const metaChips = [];
-        if (ji.company_name) metaChips.push(`<span class="dv-meta-chip">🏢 ${ji.company_name}</span>`);
-        if (ji.location?.city) metaChips.push(`<span class="dv-meta-chip">📍 ${ji.location.city}${ji.location.country ? ', ' + ji.location.country : ''}</span>`);
-        if (ji.employment_type) metaChips.push(`<span class="dv-meta-chip">⏰ ${ji.employment_type}</span>`);
-        if (ji.seniority_level) metaChips.push(`<span class="dv-meta-chip">📊 ${ji.seniority_level}</span>`);
-        if (d.experience_requirements?.min_years_experience_total) metaChips.push(`<span class="dv-meta-chip">📅 ${d.experience_requirements.min_years_experience_total}+ năm KN</span>`);
+      const open = t.closest("[data-open]");
+      if (open) { const [type, id] = open.dataset.open.split(":"); return openDrawer(type, id); }
+      const edit = t.closest("[data-edit]");
+      if (edit) { const [type, id] = edit.dataset.edit.split(":"); return openDrawer(type, id, "edit"); }
+      const del = t.closest("[data-delete]");
+      if (del) { const [type, id] = del.dataset.delete.split(":"); return deleteDoc(type, id); }
 
-        let html = `<div class="doc-viewer">
-        <div class="dv-profile">
-            <div class="dv-avatar" style="background:linear-gradient(135deg,#10b981,#3b82f6)">${initials}</div>
-            <div class="dv-profile-info">
-                <h2>${ji.job_title || 'Vị Trí Tuyển Dụng'}</h2>
-                ${ji.department ? `<div class="dv-subtitle">${ji.department}</div>` : ''}
-                <div class="dv-profile-meta">${metaChips.join('')}</div>
-            </div>
-        </div>`;
+      const pick = t.closest("[data-pick]");
+      if (pick) {
+        const [type, id] = pick.dataset.pick.split(":");
+        const item = (type === "cv" ? state.cvs : state.jds).find((d) => d.id === id);
+        state.selected[type] = state.selected[type]?.id === id ? null : { id, name: docName(type, item) };
+        renderPicker(type);
+        renderSelection();
+        return;
+      }
+      if (t.closest("[data-start-interview]")) return startInterview();
 
-        // Summary
-        if (d.summary?.role_summary) {
-            html += `<div class="dv-section">
-                <div class="dv-section-title">📝 Mô Tả Vị Trí</div>
-                <p style="font-size:13px;color:var(--text-muted);line-height:1.6">${d.summary.role_summary}</p>
-            </div>`;
-        }
-
-        // Skills
-        const hasSkills = skills.required_technical_skills?.length || skills.preferred_technical_skills?.length || skills.required_soft_skills?.length;
-        if (hasSkills) {
-            html += `<div class="dv-section"><div class="dv-section-title">🛠 Yêu Cầu Kỹ Năng</div>`;
-
-            // Must-have
-            const mustHave = (skills.required_technical_skills || []).filter(s => s.weight === 'must_have');
-            const important = (skills.required_technical_skills || []).filter(s => s.weight !== 'must_have');
-            const preferred = skills.preferred_technical_skills || [];
-            const soft = skills.required_soft_skills || [];
-
-            if (mustHave.length) {
-                html += `<div class="dv-skill-group">
-                    <div class="dv-skill-group-label">🔴 Bắt buộc (Must-have)</div>
-                    <div class="dv-tag-row">${mustHave.map(s => `<span class="dv-tag dv-tag-must" title="${s.category}">${s.name}${s.min_years ? ' ' + s.min_years + 'yr' : ''}</span>`).join('')}</div>
-                </div>`;
-            }
-            if (important.length) {
-                html += `<div class="dv-skill-group">
-                    <div class="dv-skill-group-label">🟡 Quan trọng</div>
-                    <div class="dv-tag-row">${important.map(s => `<span class="dv-tag dv-tag-imp" title="${s.category}">${s.name}</span>`).join('')}</div>
-                </div>`;
-            }
-            if (preferred.length) {
-                html += `<div class="dv-skill-group">
-                    <div class="dv-skill-group-label">🟢 Ưu tiên (Nice-to-have)</div>
-                    <div class="dv-tag-row">${preferred.map(s => `<span class="dv-tag dv-tag-nice">${s.name}</span>`).join('')}</div>
-                </div>`;
-            }
-            if (soft.length) {
-                html += `<div class="dv-skill-group">
-                    <div class="dv-skill-group-label">💬 Kỹ năng mềm</div>
-                    <div class="dv-tag-row">${soft.map(s => `<span class="dv-tag dv-tag-soft">${s}</span>`).join('')}</div>
-                </div>`;
-            }
-            html += `</div>`;
-        }
-
-        // Responsibilities
-        if (d.responsibilities?.length) {
-            html += `<div class="dv-section"><div class="dv-section-title">📋 Trách Nhiệm Công Việc</div><ul class="dv-bullet-list">`;
-            d.responsibilities.forEach(r => { html += `<li>${r}</li>`; });
-            html += `</ul></div>`;
-        }
-
-        // Education requirements
-        if (d.education_requirements) {
-            const er = d.education_requirements;
-            html += `<div class="dv-section"><div class="dv-section-title">🎓 Yêu Cầu Học Vấn</div><div class="dv-info-grid">`;
-            if (er.min_degree_level) html += `<div class="dv-info-item"><label>Bằng cấp tối thiểu</label><span>${er.min_degree_level}</span></div>`;
-            if (er.required !== undefined) html += `<div class="dv-info-item"><label>Bắt buộc?</label><span>${er.required ? 'Có' : 'Không (ưu tiên)'}</span></div>`;
-            if (er.preferred_majors?.length) html += `<div class="dv-info-item" style="grid-column:1/-1"><label>Ngành ưu tiên</label><div class="dv-tag-row" style="margin-top:4px">${er.preferred_majors.map(m => `<span class="dv-tag dv-tag-other">${m}</span>`).join('')}</div></div>`;
-            html += `</div></div>`;
-        }
-
-        // Qualifications
-        if (d.qualifications?.must_have?.length || d.qualifications?.nice_to_have?.length) {
-            html += `<div class="dv-section"><div class="dv-section-title">✅ Điều Kiện Khác</div>`;
-            if (d.qualifications.must_have?.length) {
-                html += `<div class="dv-skill-group"><div class="dv-skill-group-label">Bắt buộc</div><ul class="dv-bullet-list">${d.qualifications.must_have.map(q => `<li>${q}</li>`).join('')}</ul></div>`;
-            }
-            if (d.qualifications.nice_to_have?.length) {
-                html += `<div class="dv-skill-group"><div class="dv-skill-group-label" style="margin-top:8px">Ưu tiên</div><ul class="dv-bullet-list">${d.qualifications.nice_to_have.map(q => `<li>${q}</li>`).join('')}</ul></div>`;
-            }
-            html += `</div>`;
-        }
-
-        // Compensation
-        if (d.compensation) {
-            const comp = d.compensation;
-            const sr = comp.salary_range;
-            html += `<div class="dv-section"><div class="dv-section-title">💰 Lương & Phúc Lợi</div>`;
-            if (sr?.min || sr?.max) {
-                const salaryStr = [sr.min && sr.min.toLocaleString(), sr.max && sr.max.toLocaleString()].filter(Boolean).join(' – ');
-                html += `<div style="margin-bottom:10px"><span class="dv-yoe-badge">💵 ${salaryStr} ${sr.currency || ''}</span></div>`;
-            }
-            if (comp.benefits?.length) {
-                html += `<div class="dv-tag-row">${comp.benefits.map(b => `<span class="dv-tag dv-tag-soft">${b}</span>`).join('')}</div>`;
-            }
-            html += `</div>`;
-        }
-
-        html += `</div>`;
-        container.innerHTML = html;
-    };
-
-    // Generic function to render form fields from JSON
-    const renderForm = (dataObj, container, path) => {
-        container.innerHTML = '';
-
-        // Filter out internal fields
-        const keys = Object.keys(dataObj).filter(k => k !== '_id' && k !== 'id' && k !== 'original_file_path' && k !== 'created_at');
-
-        keys.forEach(key => {
-            const val = dataObj[key];
-            const currentPath = [...path, key];
-
-            const section = document.createElement('div');
-            section.className = path.length === 0 ? 'edit-section' : 'nested-object';
-
-            if (path.length === 0) {
-                section.innerHTML = `<h4 class="edit-section-title">${formatLabel(key)}</h4>`;
-            } else {
-                const label = document.createElement('strong');
-                label.style.display = 'block';
-                label.style.marginBottom = '8px';
-                label.innerText = formatLabel(key);
-                section.appendChild(label);
-            }
-
-            if (val === null) {
-                section.appendChild(createInput('text', currentPath, ''));
-            } else if (Array.isArray(val)) {
-                section.appendChild(createArrayEditor(val, currentPath));
-            } else if (typeof val === 'object') {
-                const nestedContainer = document.createElement('div');
-                renderForm(val, nestedContainer, currentPath);
-                section.appendChild(nestedContainer);
-            } else if (typeof val === 'boolean') {
-                section.appendChild(createSelect(['true', 'false'], currentPath, val.toString()));
-            } else if (typeof val === 'number') {
-                section.appendChild(createInput('number', currentPath, val));
-            } else {
-                // strings or anything else
-                if (val.length > 100) {
-                    section.appendChild(createTextArea(currentPath, val));
-                } else {
-                    section.appendChild(createInput('text', currentPath, val));
-                }
-            }
-            container.appendChild(section);
-        });
-    };
-
-    const formatLabel = (key) => {
-        return key.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-    };
-
-    const updateDataByPath = (path, value) => {
-        let obj = currentEditingData;
-        for (let i = 0; i < path.length - 1; i++) {
-            obj = obj[path[i]];
-        }
-
-        // Handle type conversions
-        const lastKey = path[path.length - 1];
-        if (typeof obj[lastKey] === 'number') {
-            obj[lastKey] = value === '' ? null : Number(value);
-        } else if (typeof obj[lastKey] === 'boolean' || value === 'true' || value === 'false') {
-            obj[lastKey] = value === 'true';
-        } else {
-            obj[lastKey] = value;
-        }
-    };
-
-    const createInput = (type, path, value) => {
-        const div = document.createElement('div');
-        div.className = 'form-group';
-        const input = document.createElement('input');
-        input.type = type;
-        input.className = 'form-control';
-        input.value = value === null ? '' : value;
-        input.addEventListener('change', (e) => updateDataByPath(path, e.target.value));
-        div.appendChild(input);
-        return div;
-    };
-
-    const createTextArea = (path, value) => {
-        const div = document.createElement('div');
-        div.className = 'form-group';
-        const textarea = document.createElement('textarea');
-        textarea.className = 'form-control';
-        textarea.rows = 4;
-        textarea.value = value === null ? '' : value;
-        textarea.addEventListener('change', (e) => updateDataByPath(path, e.target.value));
-        div.appendChild(textarea);
-        return div;
-    };
-
-    const createSelect = (options, path, value) => {
-        const div = document.createElement('div');
-        div.className = 'form-group';
-        const select = document.createElement('select');
-        select.className = 'form-control';
-        options.forEach(opt => {
-            const option = document.createElement('option');
-            option.value = opt;
-            option.text = opt;
-            option.selected = opt === value;
-            select.appendChild(option);
-        });
-        select.addEventListener('change', (e) => updateDataByPath(path, e.target.value));
-        div.appendChild(select);
-        return div;
-    };
-
-    const createArrayEditor = (arr, path) => {
-        const container = document.createElement('div');
-        container.className = 'array-container';
-
-        const renderItems = () => {
-            container.innerHTML = '';
-            arr.forEach((item, index) => {
-                const itemPath = [...path, index];
-                const itemDiv = document.createElement('div');
-                itemDiv.className = 'array-item';
-
-                const header = document.createElement('div');
-                header.className = 'array-item-header';
-                header.innerHTML = `<strong>Item ${index + 1}</strong>`;
-                const removeBtn = document.createElement('button');
-                removeBtn.className = 'btn-remove';
-                removeBtn.innerHTML = '<i class="fa-solid fa-trash"></i> Remove';
-                removeBtn.onclick = () => {
-                    arr.splice(index, 1);
-                    renderItems();
-                };
-                header.appendChild(removeBtn);
-                itemDiv.appendChild(header);
-
-                if (typeof item === 'object' && item !== null) {
-                    const nested = document.createElement('div');
-                    renderForm(item, nested, itemPath);
-                    itemDiv.appendChild(nested);
-                } else {
-                    itemDiv.appendChild(createInput('text', itemPath, item));
-                }
-                container.appendChild(itemDiv);
-            });
-
-            const addBtn = document.createElement('button');
-            addBtn.className = 'btn-add';
-            addBtn.innerHTML = '<i class="fa-solid fa-plus"></i> Add Item';
-            addBtn.onclick = () => {
-                // Determine template based on first item if exists
-                if (arr.length > 0) {
-                    if (typeof arr[0] === 'object' && arr[0] !== null) {
-                        // Create empty object with same keys
-                        const emptyObj = {};
-                        Object.keys(arr[0]).forEach(k => emptyObj[k] = null);
-                        arr.push(emptyObj);
-                    } else {
-                        arr.push("");
-                    }
-                } else {
-                    arr.push(""); // Fallback for empty arrays
-                }
-                renderItems();
-            };
-            container.appendChild(addBtn);
-        };
-
-        renderItems();
-        return container;
-    };
-
-    btnSaveDoc.addEventListener('click', async () => {
-        if (!currentEditingDocId) return;
-        const originalText = btnSaveDoc.innerHTML;
-        btnSaveDoc.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Saving...`;
-        btnSaveDoc.disabled = true;
-
-        try {
-            const res = await fetch(`/api/v1/documents/${currentEditingDocType}s/${currentEditingDocId}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(currentEditingData)
-            });
-            const result = await res.json();
-
-            if (res.ok) {
-                // Update selection names if they changed
-                if (currentEditingDocType === 'cv' && currentEditingData.personal_info?.full_name) {
-                    if (selectedCV && selectedCV.id === currentEditingDocId) {
-                        selectedCV.name = currentEditingData.personal_info.full_name;
-                        document.getElementById('selected-cv-name').innerText = selectedCV.name;
-                    }
-                }
-                docEditModal.classList.remove('show');
-                loadDatabase(); // Reload list
-            } else {
-                alert(`Error saving: ${result.detail || 'Unknown error'}`);
-            }
-        } catch (e) {
-            alert(`Network error: ${e.message}`);
-        } finally {
-            btnSaveDoc.innerHTML = originalText;
-            btnSaveDoc.disabled = false;
-        }
+      const lib = t.closest("[data-lib]");
+      if (lib) { state.libTab = lib.dataset.lib; syncLibTabs(); return renderLibrary(); }
+      const dtab = t.closest("[data-drawer-tab]");
+      if (dtab && state.drawer.doc) return setDrawerTab(dtab.dataset.drawerTab);
     });
 
-});
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && $("#drawer").classList.contains("open")) closeDrawer();
+      if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-pick]")) { e.preventDefault(); e.target.click(); }
+    });
 
+    $("#lib-search").addEventListener("input", (e) => { state.libQuery = e.target.value; renderLibrary(); });
+    $$("[data-pick-search]").forEach((inp) => inp.addEventListener("input", (e) => {
+      state.pickQuery[inp.dataset.pickSearch] = e.target.value;
+      renderPicker(inp.dataset.pickSearch);
+    }));
+
+    $("#btn-refresh").addEventListener("click", loadDocuments);
+    $("#btn-evaluate").addEventListener("click", runEvaluation);
+    $("#btn-interview").addEventListener("click", startInterview);
+    $("#menu-toggle").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+
+    $("#drawer-close").addEventListener("click", closeDrawer);
+    $("#drawer-overlay").addEventListener("click", closeDrawer);
+    $("#drawer-save").addEventListener("click", saveDrawer);
+    $("#drawer-body").addEventListener("input", onEditorInput);
+    $("#drawer-body").addEventListener("change", onEditorInput);
+    $("#drawer-body").addEventListener("click", onEditorClick);
+
+    window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
+  }
+
+  // ── Init ──────────────────────────────────────────────────────────────
+  document.addEventListener("DOMContentLoaded", () => {
+    hydrateIcons();
+    initTheme();
+    bindEvents();
+    initDropzones();
+    showView(location.hash.slice(1) || "overview");
+    renderAll();
+    loadDocuments();
+    loadHealth($("#health"));
+    setInterval(() => loadHealth($("#health")), 30000);
+  });
+})();

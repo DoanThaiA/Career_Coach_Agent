@@ -1,4 +1,29 @@
+# Python
 __pycache__/
-*.pyc
-/uploads/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environment / secrets
 .env
+.env.*
+!.env.example
+
+# Runtime data
+/uploads/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,99 +1,110 @@
-import json
-from src.utils import get_extraction_llm, generate_with_retry_and_correction, get_schema_instruction
+from langchain_core.runnables import RunnableConfig
+
+from src.agents.interview_agent.output_schema import FinalInterviewReport
 from src.agents.interview_agent.prompt import REPORT_PROMPT
 from src.agents.interview_agent.state import InterviewState
-from src.agents.interview_agent.output_schema import FinalInterviewReport
+from src.core.llm import generate_structured, get_extraction_llm
 from src.core.logger import get_logger
-from langchain_core.runnables.config import RunnableConfig
 
 logger = get_logger(__name__)
 
-async def report_generator(state: InterviewState, config: RunnableConfig) -> dict:
-    """Node tổng hợp dữ liệu và xuất báo cáo phỏng vấn chi tiết."""
-    logger.info(" Bắt đầu xử lý report_generator_node ...")
-    
-    scores = state.get("topic_scores", {})
-    reasonings = state.get("score_reasonings", {})
-    
+PASS_AVG = 7.0
+FAIL_AVG = 5.0
+LOW_TOPIC_SCORE = 4
+
+_DECISION_ICONS = {"Pass": "🟢", "Fail": "🔴", "Consider": "🟡"}
+
+
+def decide(scores: list[float]) -> tuple[float, str]:
+    """Deterministic verdict (same thresholds as described in REPORT_PROMPT).
+
+    - Pass:     average >= 7.0 and no topic below 4
+    - Fail:     average < 5.0 or two or more topics below 4
+    - Consider: everything else
+    """
     if not scores:
-        return {"final_decision": "Fail", "report": "Không có dữ liệu phỏng vấn để đánh giá."}
+        return 0.0, "Fail"
+    average = round(sum(scores) / len(scores), 1)
+    low_topics = sum(1 for s in scores if s < LOW_TOPIC_SCORE)
+    if average >= PASS_AVG and low_topics == 0:
+        return average, "Pass"
+    if average < FAIL_AVG or low_topics >= 2:
+        return average, "Fail"
+    return average, "Consider"
 
-    # 1. Đóng gói dữ liệu đầu vào cho Prompt
-    evaluation_summary = ""
-    for topic, score in scores.items():
-        reason = reasonings.get(topic, "Không có nhận xét.")
-        evaluation_summary += f"- [Chủ đề]: {topic}\n  [Điểm]: {score}/10\n  [Chi tiết]: {reason}\n\n"
 
-    try:
-        llm = get_extraction_llm()
-        jd_parsed_obj = state.get("jd_parsed")
-        jd_text = state.get("slim_jd_text") or (jd_parsed_obj.model_dump_json(indent=None, ensure_ascii=False) if jd_parsed_obj else "Không có JD")
-        
-        prompt = REPORT_PROMPT.format(
-            jd_parsed=jd_text,
-            evaluation_summary=evaluation_summary
-        ) + get_schema_instruction(FinalInterviewReport)
-        
-        # 2. Gọi LLM sinh báo cáo cấu trúc
-        result: FinalInterviewReport = await generate_with_retry_and_correction(
-            llm, prompt, FinalInterviewReport, max_retries=3, config=config
-        )
-        
-        # 3. Render Markdown siêu chi tiết
-        
-        # Tạo bảng đánh giá chủ đề
-        topic_table = "| Chủ đề Đánh giá | Điểm số | Nhận xét |\n"
-        topic_table += "|---|:---:|---|\n"
-        for t in result.topic_evaluations:
-            # Xóa các ký tự ngắt dòng trong feedback để không làm vỡ bảng Markdown
-            clean_feedback = t.feedback.replace("\n", " ")
-            topic_table += f"| **{t.topic_name}** | {t.score}/10 | {clean_feedback} |\n"
+def _escape_cell(text: str) -> str:
+    return text.replace("\n", " ").replace("|", "\\|")
 
-        # Định dạng danh sách bullet points
-        strengths_md = "\n".join([f"✅ {s}" for s in result.key_strengths])
-        gaps_md = "\n".join([f"⚠️ {g}" for g in result.critical_gaps])
-        learning_md = "\n".join([f"💡 {l}" for l in result.learning_path])
 
-        # Phân loại màu sắc/Icon cho Quyết định
-        decision_icon = "🟢" if result.final_decision == "Pass" else "🔴" if result.final_decision == "Fail" else "🟡"
+def render_report(report: FinalInterviewReport, overall_score: float, decision: str) -> str:
+    rows = "\n".join(
+        f"| **{_escape_cell(t.topic_name)}** | {t.score}/10 | {_escape_cell(t.feedback)} |"
+        for t in report.topic_evaluations
+    )
+    strengths = "\n".join(f"✅ {s}" for s in report.key_strengths) or "_Không có_"
+    gaps = "\n".join(f"⚠️ {g}" for g in report.critical_gaps) or "_Không có_"
+    learning = "\n".join(f"💡 {item}" for item in report.learning_path) or "_Không có_"
 
-        final_markdown = f"""# BÁO CÁO ĐÁNH GIÁ ỨNG VIÊN (PERFORMANCE REVIEW)
+    return f"""# BÁO CÁO ĐÁNH GIÁ ỨNG VIÊN (PERFORMANCE REVIEW)
 
 ### 📊 THÔNG TIN TỔNG QUAN
-- **Quyết định tuyển dụng:** {decision_icon} **{result.final_decision.upper()}**
-- **Điểm đánh giá chung:** **{result.overall_score} / 10**
+- **Quyết định tuyển dụng:** {_DECISION_ICONS.get(decision, "🟡")} **{decision.upper()}**
+- **Điểm đánh giá chung:** **{overall_score} / 10**
 
 > **Nhận xét tổng quan:**
-> {result.executive_summary}
+> {report.executive_summary}
 
 ---
 
 ### 📝 ĐÁNH GIÁ NĂNG LỰC CHI TIẾT
-{topic_table}
+| Chủ đề Đánh giá | Điểm số | Nhận xét |
+|---|:---:|---|
+{rows}
 
 ---
 
 ### 🎯 PHÂN TÍCH CHUYÊN SÂU
 
 **Những điểm sáng (Strengths):**
-{strengths_md}
+{strengths}
 
 **Lỗ hổng kiến thức (Critical Gaps):**
-{gaps_md}
+{gaps}
 
 ---
 
 ### 🚀 LỘ TRÌNH CẢI THIỆN & HỌC TẬP (Actionable Advice)
 Để đáp ứng tốt hơn yêu cầu công việc hoặc chuẩn bị cho các vòng tiếp theo, ứng viên nên tập trung vào:
-{learning_md}
+{learning}
 """
-        logger.info(f"✔ Đã chốt kết quả: {result.final_decision} - Điểm: {result.overall_score}")
-        
-        return {
-            "final_decision": result.final_decision,
-            "report": final_markdown
-        }
-        
-    except Exception as e:
-        logger.error(f"✖ Lỗi khi tạo báo cáo: {e}")
-        return {"errors": [f"Lỗi khi tổng hợp kết quả: {str(e)}"]} 
+
+
+async def report_generator(state: InterviewState, config: RunnableConfig) -> dict:
+    scores = state.get("topic_scores", {})
+    if not scores:
+        return {"final_decision": "Fail", "overall_score": 0.0, "report": "Không có dữ liệu phỏng vấn để đánh giá."}
+
+    reasonings = state.get("score_reasonings", {})
+    summary = "\n\n".join(
+        f"- [Chủ đề]: {topic}\n  [Điểm]: {score}/10\n  [Chi tiết]: {reasonings.get(topic, 'Không có nhận xét.')}"
+        for topic, score in scores.items()
+    )
+    prompt = REPORT_PROMPT.format(
+        jd_parsed=state.get("slim_jd_text") or state["jd_parsed"].model_dump_json(),
+        evaluation_summary=summary,
+    )
+    report = await generate_structured(get_extraction_llm(), prompt, FinalInterviewReport, config=config)
+
+    # The LLM writes the narrative; the score and verdict are computed in code so
+    # they are consistent and reproducible.
+    overall_score, decision = decide(list(scores.values()))
+    if report.final_decision != decision:
+        logger.info("Overriding LLM decision %s -> %s", report.final_decision, decision)
+
+    logger.info("Interview finished: %s (%.1f/10)", decision, overall_score)
+    return {
+        "final_decision": decision,
+        "overall_score": overall_score,
+        "report": render_report(report, overall_score, decision),
+    }
